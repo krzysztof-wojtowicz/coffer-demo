@@ -21,11 +21,11 @@ The application SHALL present itself to users as "Stockatoo". The name SHALL app
 - **THEN** the consent checkbox reads "Rozumiem, że moje dane finansowe będą przechowywane w aplikacji Stockatoo."
 
 ### Requirement: Logo and favicon
-The logo SHALL be a cockatoo head in profile facing right: a white round head, three crest feathers in the accent yellow whose heights rise like a bar chart and lean back, a small rounded graphite beak, and a dark eye. The logo SHALL keep these colours whatever the surrounding text colour, and SHALL stay recognisable at 16 px. The favicon SHALL show the logo on a dark rounded square that matches the app background.
+The logo SHALL be a cockatoo head in profile facing right: a white round head, three crest feathers that lean back and rise like a bar chart, coloured from theme red (shortest) through accent yellow to theme green (tallest), a small rounded graphite beak, and a dark eye. The logo SHALL keep these colours whatever the surrounding text colour, and SHALL stay recognisable at 16 px. The favicon SHALL show the logo on a dark rounded square that matches the app background.
 
 #### Scenario: Logo in the navbar and on the login page
 - **WHEN** the navbar or the login page is shown
-- **THEN** the cockatoo logo is drawn in white, accent yellow and graphite, and contains no coffee cup or banknote
+- **THEN** the cockatoo logo is drawn in white, theme red, accent yellow, theme green and graphite, and contains no coffee cup or banknote
 
 #### Scenario: Favicon in the browser tab
 - **WHEN** the app is open in a browser tab
