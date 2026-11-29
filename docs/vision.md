@@ -1,7 +1,7 @@
 # Vision
 
 ## Problem
-Managing day-to-day and long-term finances is hard and scattered across many sources. Coffer brings them into one system that helps with analysis, forecasts, investment plans and asset purchases.
+Managing day-to-day and long-term finances is hard and scattered across many sources. Stockatoo brings them into one system that helps with analysis, forecasts, investment plans and asset purchases.
 
 ## Users
 A person managing their own budget, with no expert financial knowledge, who wants to understand it. (Family and business budgets were considered and left out; see N2 below.)

@@ -1,4 +1,4 @@
-# Coffer data model
+# Stockatoo data model
 
 The database's current state, its known issues, modeling rules for the team, and the planned direction. The current ER diagram is in [architecture.md §6](architecture.md#6-data-model). When code and this document disagree, the migrations in `src/backend/alembic/versions/` are the source of truth; this document describes the **direction**.
 

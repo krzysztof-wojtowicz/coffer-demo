@@ -1,6 +1,6 @@
-# Coffer architecture
+# Stockatoo architecture
 
-How Coffer is built: key decisions, stack, modules and the local runtime. The diagrams use [Mermaid](https://mermaid.js.org/) (GitHub renders them) and were drawn from the code: imports in `src/backend/coffer`, `coffer/main.py`, the `import-linter` contracts in `src/backend/pyproject.toml`, models and Alembic migrations, `src/frontend/src`, and `compose.yaml`. Behaviour is specified in [`openspec/specs/`](../openspec/specs); the data model in detail is in [data-model.md](data-model.md).
+How Stockatoo is built: key decisions, stack, modules and the local runtime. The diagrams use [Mermaid](https://mermaid.js.org/) (GitHub renders them) and were drawn from the code: imports in `src/backend/coffer`, `coffer/main.py`, the `import-linter` contracts in `src/backend/pyproject.toml`, models and Alembic migrations, `src/frontend/src`, and `compose.yaml`. Behaviour is specified in [`openspec/specs/`](../openspec/specs); the data model in detail is in [data-model.md](data-model.md).
 
 **Guiding principle: the core computes.** Every number the user sees (totals, shares, gains) comes from `coffer.analytics`, which makes exact totals (N04) true by construction.
 
@@ -14,7 +14,7 @@ How Coffer is built: key decisions, stack, modules and the local runtime. The di
 5. [Frontend](#5-frontend)
 6. [Data model](#6-data-model)
 
-Legend: rectangle = Coffer component; rounded `( )` = person or external client; cylinder = database; hexagon `{{ }}` = external service; solid arrow = calls/uses; dashed arrow = optional, configuration or trigger; `subgraph` = boundary.
+Legend: rectangle = Stockatoo component; rounded `( )` = person or external client; cylinder = database; hexagon `{{ }}` = external service; solid arrow = calls/uses; dashed arrow = optional, configuration or trigger; `subgraph` = boundary.
 
 ---
 
@@ -44,9 +44,9 @@ Rejected alternatives:
 flowchart LR
     user("User<br/>(browser)")
 
-    subgraph coffer_sys["Coffer"]
+    subgraph coffer_sys["Stockatoo"]
         web["React/TS SPA"]
-        api["Coffer API<br/>FastAPI"]
+        api["Stockatoo API<br/>FastAPI"]
     end
 
     pg[("PostgreSQL 16")]

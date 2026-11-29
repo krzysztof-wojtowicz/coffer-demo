@@ -1,5 +1,5 @@
 export const pl = {
-  appName: 'Coffer',
+  appName: 'Stockatoo',
   nav: {
     summary: 'Podsumowanie',
     transactions: 'Transakcje',
@@ -86,7 +86,7 @@ export const pl = {
     strength: 'Siła hasła',
     strengthLabels: ['Bardzo słabe', 'Słabe', 'Średnie', 'Dobre', 'Silne'],
     consent:
-      'Rozumiem, że moje dane finansowe będą przechowywane w aplikacji Coffer.',
+      'Rozumiem, że moje dane finansowe będą przechowywane w aplikacji Stockatoo.',
     consentRequired: 'Bez akceptacji przechowywania danych nie możemy założyć konta.',
     tooManyAttempts: 'Zbyt wiele prób. Spróbuj ponownie później.',
     accountTitle: 'Konto',

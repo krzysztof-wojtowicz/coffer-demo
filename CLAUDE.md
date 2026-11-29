@@ -1,11 +1,11 @@
-# Coffer
+# Stockatoo (code name and Python package: `coffer`)
 
 Personal-finance web app (student project, 4 people). Python/FastAPI + PostgreSQL backend, React/TypeScript frontend. The AI assistant was removed and will be rebuilt for local LLMs after the refactor. Runs **locally only** during the refactoring (no deployment).
 
 ## Layout
 | Path | What |
 |---|---|
-| `openspec/specs/` | **Behaviour, source of truth**: `accounts`, `transactions`, `budget`, `portfolio` |
+| `openspec/specs/` | **Behaviour, source of truth**: `accounts`, `transactions`, `budget`, `portfolio`, `branding` |
 | `openspec/changes/` | Planned work (proposal, tasks, delta specs); `openspec list` |
 | `docs/` | `architecture.md`, `data-model.md`, `development.md`, `roadmap.md`, `history.md`, `glossary.md` |
 | `src/backend/coffer/` | Modules: `accounts, transactions, imports, budget, cash, portfolio, profile, market, analytics, core` |

@@ -2,7 +2,7 @@ schema: spec-driven
 
 # Project context for OpenSpec artifacts. Full rules: CLAUDE.md.
 context: |
-  Coffer is a personal-finance web app (student project, 4 people).
+  Stockatoo (code name and Python package: `coffer`) is a personal-finance web app (student project, 4 people).
   Stack: Python 3 / FastAPI / SQLAlchemy / Alembic / PostgreSQL backend in src/backend,
   React + TypeScript + Vite + Tailwind frontend in src/frontend. The AI assistant was removed and will be rebuilt for local LLMs after the refactor.
   Constraints an agent cannot infer:

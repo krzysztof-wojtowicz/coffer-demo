@@ -1,14 +1,16 @@
-# Coffer
+# Stockatoo
 
-Coffer is a personal-finance app. It gathers your transactions and investments in one place, and works out how much you have left each month. The app's interface is in Polish.
+> Code name: the code, Python package, cookie, env vars and database keep the name `coffer`.
+
+Stockatoo is a personal-finance app. It gathers your transactions and investments in one place, and works out how much you have left each month. The app's interface is in Polish.
 
 > The AI assistant (*Doradca AI*) was removed during the refactoring and will be rebuilt for local LLMs afterwards. See the [roadmap](docs/roadmap.md).
 
-> Coffer currently runs **locally only** (no hosted version) while the project is being refactored. See [Running locally](#running-locally).
+> Stockatoo currently runs **locally only** (no hosted version) while the project is being refactored. See [Running locally](#running-locally).
 
 <!-- TODO: screenshots -->
 
-## What Coffer does
+## What Stockatoo does
 
 **Transactions and bank import**
 - Add transactions by hand (date, amount, description, category) or import a bank-statement CSV. Both forms open as panels at the top of the *Transakcje* tab.
@@ -25,7 +27,7 @@ Coffer is a personal-finance app. It gathers your transactions and investments i
 
 **Investment profile** (top of the *Konto* tab)
 - Three questions: investment horizon, risk tolerance and preferred asset classes.
-- Coffer shows your profile (cautious, moderate, dynamic) with an indicative allocation.
+- Stockatoo shows your profile (cautious, moderate, dynamic) with an indicative allocation.
 
 **Portfolio**
 - Holdings: stocks, ETFs, bonds, commodities, crypto, real estate, cash and deposits, in any currency.
@@ -54,12 +56,12 @@ Demo account: `demo@coffer.local` / `coffer-demo-2026`. Requirements and trouble
 5. **Add your portfolio** in *Portfel*: holdings, quantities, purchase prices.
 
 ## Privacy and security
-- **The app computes.** All totals and valuations come from Coffer's code.
+- **The app computes.** All totals and valuations come from Stockatoo's code.
 - **Passwords** are stored only as Argon2 hashes.
 - **The session** lives in an `HttpOnly` cookie that page scripts can't read, and state-changing requests from other domains are rejected.
 
 ## Disclaimer
-Coffer's figures are informational and educational. **They are not investment advice.** Investing carries the risk of losing capital, and you make your own decisions. Quotes and exchange rates come from Yahoo Finance and may be delayed or temporarily unavailable.
+Stockatoo's figures are informational and educational. **They are not investment advice.** Investing carries the risk of losing capital, and you make your own decisions. Quotes and exchange rates come from Yahoo Finance and may be delayed or temporarily unavailable.
 
 ## Limitations
 - **CSV import** supports one file format for now ([docs/csv-format.md](docs/csv-format.md)), not specific banks' statements.
@@ -68,11 +70,11 @@ Coffer's figures are informational and educational. **They are not investment ad
 - Transaction filters and sorting run in the browser, on one month's transactions.
 
 ## FAQ
-**Does Coffer connect to my bank?**
-No. You add transactions by hand or import a CSV file. Coffer never asks for your bank login.
+**Does Stockatoo connect to my bank?**
+No. You add transactions by hand or import a CSV file. Stockatoo never asks for your bank login.
 
 **Will importing the same file twice duplicate transactions?**
-No. The import preview marks transactions already in Coffer (same date, amount and description) as duplicates and skips them by default.
+No. The import preview marks transactions already in Stockatoo (same date, amount and description) as duplicates and skips them by default.
 
 **Why does a holding show "cena zakupu" (purchase price) instead of "notowanie" (quote)?**
 The current quote couldn't be fetched: no symbol, an unknown symbol, or Yahoo Finance was briefly unavailable. The holding is then valued manually or at its purchase price.
@@ -90,7 +92,7 @@ A monorepo: a Python backend (FastAPI, PostgreSQL), a React + TypeScript fronten
 - [CSV format](docs/csv-format.md)
 
 ## About
-Coffer is built at Warsaw University of Technology for the courses _Software Engineering 1_ (specification) and _Building AI Agents in .NET_ (agent integration).
+Stockatoo is built at Warsaw University of Technology for the courses _Software Engineering 1_ (specification) and _Building AI Agents in .NET_ (agent integration).
 
 ## Authors
 © Bartłomiej Sokołowski, Konstanty Sobczyński, Krzysztof Wójtowicz, Krzysztof Wojczakowski @ Warsaw University of Technology

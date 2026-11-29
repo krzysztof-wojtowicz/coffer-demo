@@ -1,23 +1,18 @@
 import { cn } from '../lib/cn'
 
-/** Coffee cup with one banknote sticking out. Single colour: follows the text colour (white by default). */
+/** Cockatoo head whose crest feathers rise like a bar chart. Multi-coloured on purpose: it ignores the text colour. */
 export function Logo({ className }: { className?: string }) {
   return (
-    <svg
-      viewBox="0 0 32 32"
-      aria-hidden="true"
-      focusable="false"
-      className={cn('size-7 shrink-0 text-white', className)}
-      fill="currentColor"
-    >
-      {/* Banknote: rounded rectangle with a coin-shaped hole, tilted. */}
-      <path
-        fillRule="evenodd"
-        transform="rotate(-8 14 7)"
-        d="M7.5 1.5h13a1.5 1.5 0 0 1 1.5 1.5v8a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 6 11V3a1.5 1.5 0 0 1 1.5-1.5zM14 4.2a2.8 2.8 0 1 0 0 5.6 2.8 2.8 0 0 0 0-5.6z"
-      />
-      <path d="M4 14.5h20v7.5a7 7 0 0 1-7 7h-6a7 7 0 0 1-7-7z" />
-      <path d="M24 17.5h2.2a3 3 0 0 1 0 6H23.5" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+    <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false" className={cn('size-7 shrink-0', className)}>
+      {/* Crest is drawn first so the head overlaps the feather bases. */}
+      <g transform="rotate(-18 50 52)">
+        <rect x="32" y="32" width="10" height="24" rx="5" fill="#E0707A" />
+        <rect x="45" y="20" width="10" height="36" rx="5" fill="#F5B800" />
+        <rect x="58" y="6" width="10" height="50" rx="5" fill="#36AB78" />
+      </g>
+      <circle cx="58" cy="74" r="31" fill="#FFFFFF" />
+      <path d="M84 60 C96 59 103 67 102 79 C101 84 98 87 95 88 C95 83 93 80 89 79 L85 79 Z" fill="#5A6577" />
+      <circle cx="70" cy="66" r="5" fill="#0B0C10" />
     </svg>
   )
 }
