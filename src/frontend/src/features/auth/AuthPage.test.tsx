@@ -221,3 +221,20 @@ describe("AuthPage: dodatkowe przypadki", () => {
     },
   );
 });
+
+describe("AuthPage: nazwa produktu", () => {
+  it.each(["login", "register"] as const)("strona %s pokazuje Stockatoo, nie Coffer", async (mode) => {
+    renderPage(mode);
+    await screen.findByLabelText("E-mail");
+    expect(screen.getAllByText("Stockatoo").length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toMatch(/coffer/i);
+  });
+
+  it("zgoda przy rejestracji wymienia Stockatoo", async () => {
+    renderPage("register");
+    await screen.findByLabelText("E-mail");
+    expect(
+      screen.getByText("Rozumiem, że moje dane finansowe będą przechowywane w aplikacji Stockatoo."),
+    ).toBeTruthy();
+  });
+});

@@ -9,7 +9,7 @@ type Props = ComponentPropsWithRef<'button'> & {
 }
 
 const variants = {
-  primary: 'bg-accent-strong text-white hover:brightness-90',
+  primary: 'bg-accent-strong text-bg hover:brightness-90',
   secondary: 'bg-surface-2 text-text hover:bg-surface-2/70 hover:text-text',
   ghost: 'text-text hover:bg-surface-2',
   danger: 'bg-negative text-bg hover:bg-negative/90',

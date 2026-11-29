@@ -1,8 +1,10 @@
 # Development guide
 
-How to run Coffer locally and test it. The app runs locally only; there is no production deployment. The product from a user's point of view is in the [README](../README.md); the design is in [architecture.md](architecture.md). Commands run from the repository root.
+How to run Stockatoo locally and test it. The app runs locally only; there is no production deployment. The product from a user's point of view is in the [README](../README.md); the design is in [architecture.md](architecture.md). Commands run from the repository root.
 
-Coffer is a personal-finance app, built at Warsaw University of Technology for *Software Engineering 1* (specification) and *Building AI Agents in .NET* (agent integration; Python agreed with the lecturer).
+> The product is called Stockatoo; the code name and Python package stay `coffer` (also `coffer_session`, `COFFER_*`, the database and Make targets).
+
+Stockatoo is a personal-finance app, built at Warsaw University of Technology for *Software Engineering 1* (specification) and *Building AI Agents in .NET* (agent integration; Python agreed with the lecturer).
 
 ## 1. Requirements
 

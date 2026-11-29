@@ -118,7 +118,7 @@ export function MonthPicker({
                   disabled={max !== undefined && v > max}
                   className={cn(
                     'rounded-md px-2 py-2 text-sm hover:bg-surface-2 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent',
-                    selected && 'bg-accent-strong font-semibold text-white hover:brightness-90',
+                    selected && 'bg-accent-strong font-semibold text-bg hover:brightness-90',
                   )}
                   onClick={() => {
                     onChange(v)

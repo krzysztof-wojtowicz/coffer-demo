@@ -9,18 +9,18 @@
   --color-border: rgb(255 255 255 / 0.06);
   --color-text: #e6e7ee;
   --color-muted: #8b8fa3;
-  --color-accent: #8e7ef3;
-  --color-accent-strong: #4637b0;
-  --color-accent-soft: rgb(142 126 243 / 0.08);
+  --color-accent: #f5b800;
+  --color-accent-strong: #d99a00;
+  --color-accent-soft: rgb(245 184 0 / 0.08);
   --color-positive: #36ab78;
   --color-negative: #e0707a;
-  --color-warning: #c98a2e;
+  --color-warning: #e0803a;
   --color-info: #6f9bd8;
-  --color-chart-1: #6b4fe6;
+  --color-chart-1: #f5b800;
   --color-chart-2: #2fb5a3;
   --color-chart-3: #4fa3e0;
   --color-chart-4: #e0708f;
-  --color-chart-5: #d9a441;
+  --color-chart-5: #8e7ef3;
   --color-chart-6: #646b80;
   --color-chart-7: #8fc84f;
 }
@@ -33,7 +33,7 @@ html {
 body {
   background-color: var(--color-bg);
   background-image:
-    radial-gradient(ellipse 80% 40% at 50% 0%, rgb(70 55 176 / 0.14), transparent),
+    radial-gradient(ellipse 80% 40% at 50% 0%, rgb(245 184 0 / 0.06), transparent),
     radial-gradient(rgb(255 255 255 / 0.09) 1px, transparent 1px);
   background-size: auto, 20px 20px;
   background-attachment: fixed;

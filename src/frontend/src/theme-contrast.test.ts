@@ -1,5 +1,8 @@
 import css from "./index.css?raw";
 import badgeSrc from "./components/ui/Badge.tsx?raw";
+import buttonSrc from "./components/ui/Button.tsx?raw";
+import monthPickerSrc from "./components/MonthPicker.tsx?raw";
+import datePickerSrc from "./components/ui/DatePicker.tsx?raw";
 import { describe, expect, it } from "vitest";
 
 
@@ -75,6 +78,7 @@ const pairs: [string, string][] = [
   ),
   ["accent", "bg"],
   ["accent", "surface"],
+  ["accent", "surface-2"],
 ];
 
 describe("WCAG contrast (dark)", () => {
@@ -84,9 +88,36 @@ describe("WCAG contrast (dark)", () => {
     expect(r, `${name}: ${fg} (${t[fg]}) on ${bg} (${t[bg]}) = ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
   });
 
-  it("primary button text (white) on accent-strong >= 4.5:1", () => {
-    const r = ratio("#ffffff", t["accent-strong"]);
-    expect(r, `${name}: white on accent-strong (${t["accent-strong"]}) = ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  it("primary button text (bg) on accent-strong >= 4.5:1", () => {
+    const r = ratio(t["bg"], t["accent-strong"]);
+    expect(r, `${name}: bg on accent-strong (${t["bg"]} on ${t["accent-strong"]}) = ${r.toFixed(2)}:1`).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("accent is the logo yellow and the primary fill the darker yellow", () => {
+    expect(t.accent.toLowerCase()).toBe("#f5b800");
+    expect(t["accent-strong"].toLowerCase()).toBe("#d99a00");
+  });
+
+  it("warning and accent are different colours (orange vs yellow)", () => {
+    expect(t.warning.toLowerCase()).not.toBe(t.accent.toLowerCase());
+    const [hw, ha] = [hue(parse(t.warning)), hue(parse(t.accent))];
+    expect(hw).not.toBeNull();
+    expect(ha).not.toBeNull();
+    const d = Math.abs(hw! - ha!);
+    expect(Math.min(d, 360 - d), `warning hue ${hw} vs accent hue ${ha}`).toBeGreaterThanOrEqual(10);
+  });
+
+  it.each([
+    ["Button.tsx", buttonSrc],
+    ["MonthPicker.tsx", monthPickerSrc],
+    ["ui/DatePicker.tsx", datePickerSrc],
+  ])("%s: bg-accent-strong is never paired with text-white", (_n, src) => {
+    const strings = src.match(/(["'`])(?:(?!\1)[^\n])*\1/g) ?? [];
+    const hits = strings.filter((c) => /\bbg-accent-strong\b/.test(c));
+    for (const c of hits) {
+      expect(c, `class string ${c}`).not.toMatch(/\btext-white\b/);
+      expect(c, `class string ${c}`).toMatch(/\btext-bg\b/);
+    }
   });
 });
 

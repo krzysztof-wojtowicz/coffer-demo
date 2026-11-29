@@ -30,4 +30,20 @@ describe("Layout", () => {
     expect(screen.getByText("treść")).toBeTruthy();
     expect(screen.getByText("Ola")).toBeTruthy();
   });
+
+  it("shows the Stockatoo wordmark in the navbar and never the former name", () => {
+    const { container } = render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter>
+          <Routes>
+            <Route element={<Layout name="Ola" />}>
+              <Route index element={<p>treść</p>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    expect(screen.getAllByText("Stockatoo").length).toBeGreaterThan(0);
+    expect(container.textContent).not.toMatch(/coffer/i);
+  });
 });
