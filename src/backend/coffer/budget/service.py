@@ -19,14 +19,20 @@ def month_summary(db: Session, user_id: int, month: str) -> MonthSummary:
     return compute_month_summary(month, list_views(db, user_id, start, end))
 
 
-def net_worth(db: Session, user_id: int, today: dt.date) -> NetWorth:
+def net_worth(
+    db: Session,
+    user_id: int,
+    today: dt.date,
+    cached_only: bool = False,
+    result: portfolio_service.SummaryResult | None = None,
+) -> NetWorth:
     """Cash counts ALL transactions (also out-of-budget categories), unlike the monthly budget."""
     views = list_views(db, user_id, dt.date.min, today + dt.timedelta(days=1))
     opening = cash_service.get(db, user_id)
     amounts = cash_amounts(
         [(v.date, v.amount) for v in views], today, opening.as_of if opening else None
     )
-    result = portfolio_service.summary(db, user_id)
+    result = result or portfolio_service.summary(db, user_id, cached_only)
     return compute_net_worth(
         amounts,
         result.summary.total_value,

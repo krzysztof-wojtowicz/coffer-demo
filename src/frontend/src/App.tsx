@@ -1,6 +1,8 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { Layout } from './components/Layout'
 import { AccountPage } from './features/auth/AccountPage'
+import { AdvancedView } from './features/advisor/AdvancedView'
+import { AdvisorPage } from './features/advisor/AdvisorPage'
 import { AuthPage } from './features/auth/AuthPage'
 import { useMe } from './features/auth/queries'
 import { SummaryPage } from './features/budget/SummaryPage'
@@ -26,6 +28,8 @@ export default function App() {
         <Route path="/import" element={<Navigate to="/transactions" replace />} />
         <Route path="/profile" element={<Navigate to="/account" replace />} />
         <Route path="/portfolio" element={<PortfolioPage />} />
+        <Route path="/doradca/:chatId?" element={<AdvisorPage />} />
+        <Route path="/doradca/:chatId/zaawansowane" element={<AdvancedView />} />
         <Route path="/account" element={<AccountPage />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

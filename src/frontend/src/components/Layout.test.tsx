@@ -46,4 +46,35 @@ describe("Layout", () => {
     expect(screen.getAllByText("Stockatoo").length).toBeGreaterThan(0);
     expect(container.textContent).not.toMatch(/coffer/i);
   });
+
+  function renderAt(path: string) {
+    return render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route element={<Layout name="Ola" />}>
+              <Route path="*" element={<p>treść</p>} />
+            </Route>
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+  }
+
+  it("has a Doradca link to /doradca after Portfel", () => {
+    renderAt("/");
+    const links = screen.getAllByRole("link");
+    const portfel = links.findIndex((l) => l.textContent === "Portfel");
+    const doradca = links.findIndex((l) => l.textContent === "Doradca");
+    expect(portfel).toBeGreaterThanOrEqual(0);
+    expect(doradca).toBe(portfel + 1);
+    expect(links[doradca].getAttribute("href")).toBe("/doradca");
+  });
+
+  it("highlights Doradca as active on /doradca and its subroutes", () => {
+    renderAt("/doradca/5");
+    const link = screen.getByRole("link", { name: "Doradca" });
+    expect(link.getAttribute("aria-current")).toBe("page");
+    expect(screen.getByRole("link", { name: "Portfel" }).getAttribute("aria-current")).toBeNull();
+  });
 });

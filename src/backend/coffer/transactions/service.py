@@ -129,6 +129,43 @@ def list_views(db: Session, user_id: int, start: dt.date, end: dt.date) -> list[
     return [TxView(d, amount, cid, name, in_budget) for d, amount, cid, name, in_budget in rows]
 
 
+@dataclass(frozen=True)
+class TxRow:
+    """A transaction as shown to the advisor: no ids."""
+
+    date: dt.date
+    amount: Decimal
+    description: str
+    category_name: str
+
+
+def search(
+    db: Session,
+    user_id: int,
+    text: str | None = None,
+    category: str | None = None,
+    date_from: dt.date | None = None,
+    date_to: dt.date | None = None,
+    limit: int = 20,
+) -> list[TxRow]:
+    """Newest first; `date_to` is inclusive; at most 50 rows."""
+    stmt = (
+        select(Transaction.date, Transaction.amount, Transaction.description, Category.name)
+        .join(Category, Category.id == Transaction.category_id)
+        .where(Transaction.user_id == user_id)
+    )
+    if text:
+        stmt = stmt.where(Transaction.description.icontains(text, autoescape=True))
+    if category:
+        stmt = stmt.where(func.lower(Category.name) == category.strip().lower())
+    if date_from:
+        stmt = stmt.where(Transaction.date >= date_from)
+    if date_to:
+        stmt = stmt.where(Transaction.date <= date_to)
+    stmt = stmt.order_by(Transaction.date.desc(), Transaction.id.desc()).limit(min(limit, 50))
+    return [TxRow(*row) for row in db.execute(stmt)]
+
+
 def normalize_description(description: str) -> str:
     """Collapse whitespace and casefold: the shared key for dedup and category hints."""
     return " ".join(description.split()).casefold()

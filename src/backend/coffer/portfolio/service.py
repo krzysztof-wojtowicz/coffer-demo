@@ -136,6 +136,28 @@ def fetch_fx_rates(
     return rates
 
 
+def cached_prices(symbols: list[str], db: Session) -> dict[str, Price]:
+    """Like `fetch_prices` but only today's stored quotes: no network, no writes."""
+    stored = market.stored_quotes(db, symbols)
+    return {
+        sym: Price(Decimal(str(q.price)), str(q.currency or BASE_CURRENCY).upper(), q.as_of)
+        for sym, q in stored.items()
+    }
+
+
+def cached_fx_rates(
+    currencies: set[str], db: Session, as_of: dict[str, datetime]
+) -> dict[str, Decimal]:
+    """Like `fetch_fx_rates` but only stored rates (no network, no writes)."""
+    rates: dict[str, Decimal] = {}
+    pairs = {f"{c}{BASE_CURRENCY}=X": c for c in currencies - {BASE_CURRENCY}}
+    for pair, q in market.stored_quotes(db, list(pairs)).items():
+        if q.price > 0:
+            rates[pairs[pair]] = Decimal(str(q.price))
+            as_of[pairs[pair]] = q.as_of
+    return rates
+
+
 @dataclass(frozen=True)
 class SummaryResult:
     summary: PortfolioSummary
@@ -146,16 +168,21 @@ class SummaryResult:
     target: AllocationGap | None
 
 
-def summary(db: Session, user_id: int) -> SummaryResult:
+def summary(db: Session, user_id: int, cached_only: bool = False) -> SummaryResult:
+    """`cached_only`: use stored quotes and FX rates only (no network, nothing written)."""
     holdings = list_for_user(db, user_id)
     tickers = {h.id: quote_ticker(h.symbol, h.asset_class) for h in holdings if h.symbol}
     symbols = sorted(set(tickers.values()))
-    prices = fetch_prices(symbols, db)
+    prices = cached_prices(symbols, db) if cached_only else fetch_prices(symbols, db)
     known = prices or {}
     quoted = {hid: known.get(t) for hid, t in tickers.items()}
     currencies = {h.currency for h in holdings} | {p.currency for p in known.values()}
     fx_times: dict[str, datetime] = {}
-    rates = fetch_fx_rates(currencies, db, fx_times)
+    rates = (
+        cached_fx_rates(currencies, db, fx_times)
+        if cached_only
+        else fetch_fx_rates(currencies, db, fx_times)
+    )
     inputs = []
     for h in holdings:
         q = quoted.get(h.id)
@@ -175,7 +202,8 @@ def summary(db: Session, user_id: int) -> SummaryResult:
                 created_at=h.created_at,
             )
         )
-    db.commit()  # persist quotes/FX stored by the market module (global table, no user data)
+    if not cached_only:
+        db.commit()  # persist quotes/FX stored by the market module (global table, no user data)
     quote_times = {hid: q.as_of for hid, q in quoted.items() if q is not None and q.as_of}
     used_times = list(quote_times.values()) + list(fx_times.values())
     result = portfolio_summary(inputs, rates)

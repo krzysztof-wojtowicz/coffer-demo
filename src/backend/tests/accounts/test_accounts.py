@@ -22,6 +22,7 @@ from coffer.accounts.models import AuthSession, User
 from coffer.accounts.policy import common_passwords, password_problems
 from coffer.accounts.ratelimit import SlidingWindowLimiter
 from coffer.accounts.tokens import SESSION_COOKIE, hash_token
+from coffer.advisor.models import Chat, LlmCall, Message, ToolCall
 from coffer.cash.models import OpeningBalance
 from coffer.core.config import Settings, get_settings
 from coffer.imports.models import ImportDraft
@@ -928,6 +929,57 @@ def test_delete_account_removes_data_of_every_module(make_user, db: Session, cat
         assert (
             db.scalar(select(func.count()).select_from(model).where(model.user_id == new_id)) == 0
         )
+
+
+def _seed_advisor(db: Session, uid: int) -> None:
+    chat = Chat(user_id=uid, title="Czat", model="qwen3:8b")
+    db.add(chat)
+    db.flush()
+    msg = Message(user_id=uid, chat_id=chat.id, seq=1, role="assistant", content="Cześć")
+    db.add(msg)
+    db.flush()
+    call = LlmCall(
+        user_id=uid,
+        chat_id=chat.id,
+        message_id=msg.id,
+        seq=1,
+        model="qwen3:8b",
+        prompt_version="1",
+        request={"messages": []},
+        response={"text": "x"},
+    )
+    db.add(call)
+    db.flush()
+    db.add(
+        ToolCall(
+            user_id=uid,
+            chat_id=chat.id,
+            message_id=msg.id,
+            llm_call_id=call.id,
+            call_id="c1",
+            name="calculate",
+            source="builtin",
+            args={},
+            result={},
+            status="ok",
+            duration_ms=1,
+        )
+    )
+    db.commit()
+
+
+def test_delete_account_removes_advisor_chats(make_user, db: Session) -> None:
+    make_user(email=EMAIL, password=PASSWORD)
+    make_user(email="ola@example.com", password=PASSWORD)
+    a, b = _login(), _login("ola@example.com")
+    uid_a = a.get("/api/auth/me").json()["id"]
+    uid_b = b.get("/api/auth/me").json()["id"]
+    _seed_advisor(db, uid_a)
+    _seed_advisor(db, uid_b)
+    assert a.request("DELETE", "/api/auth/account", json={"password": PASSWORD}).status_code == 204
+    db.expire_all()
+    for model in (Chat, Message, LlmCall, ToolCall):
+        assert set(db.scalars(select(model.user_id)).all()) == {uid_b}, model.__name__
 
 
 def test_delete_account_wrong_password(make_user, db: Session) -> None:

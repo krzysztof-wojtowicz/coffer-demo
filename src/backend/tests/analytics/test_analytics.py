@@ -13,8 +13,10 @@ from coffer.analytics.allocation import (
     allocation_gap,
     target_allocation,
 )
+from coffer.analytics.calc import evaluate
 from coffer.analytics.month import CategoryTotal, MonthSummary, TxView, month_summary
 from coffer.analytics.net_worth import net_worth, portfolio_is_complete
+from coffer.analytics.planning import savings_plan
 from coffer.analytics.portfolio import (
     ClassAllocation,
     HoldingInput,
@@ -22,7 +24,9 @@ from coffer.analytics.portfolio import (
     portfolio_summary,
     value_holding,
 )
+from coffer.analytics.spending import category_breakdown
 from coffer.analytics.trend import trend
+from coffer.analytics.usage import LlmCallUsage, ToolCallUsage, chat_usage
 
 D = Decimal
 M = "2026-03"
@@ -783,3 +787,164 @@ def test_positions_lot_order_undated_last():
     ]
     lots = portfolio_summary(items).positions[0].lots
     assert [lot.holding_id for lot in lots] == [3, 1, 2]
+
+
+# --- advisor: category breakdown ---
+
+
+def _month_txs(month_day, spec):
+    return [tx(month_day, a, cid, name) for a, cid, name in spec]
+
+
+def test_category_breakdown_totals_match_month_summary_to_the_grosz():
+    feb = month_summary(
+        "2026-02",
+        _month_txs(date(2026, 2, 3), [("-100.10", 1, "Jedzenie"), ("-20.05", 2, "Transport")]),
+    )
+    mar = month_summary(
+        "2026-03",
+        _month_txs(
+            date(2026, 3, 3),
+            [("-150.15", 1, "Jedzenie"), ("-0.07", 1, "Jedzenie"), ("-9.99", 3, "Dom")],
+        ),
+    )
+    bd = category_breakdown([mar, feb])  # order of input does not matter
+    assert bd.months == ["2026-02", "2026-03"]
+    assert bd.total_expenses == feb.expenses + mar.expenses
+    food = next(c for c in bd.categories if c.category_name == "Jedzenie")
+    assert food.total == D("250.32")
+    assert [m.expenses for m in food.months] == [D("100.10"), D("150.22")]
+    assert food.months[0].change is None
+    assert food.months[1].change == D("50.12")
+    for c in bd.categories:
+        for m, summ in zip(c.months, (feb, mar), strict=True):
+            expected = next(
+                (x.expenses for x in summ.by_category if x.category_name == c.category_name),
+                D("0.00"),
+            )
+            assert m.expenses == expected
+    assert sum((c.total for c in bd.categories), D("0")) == bd.total_expenses
+    assert [c.total for c in bd.categories] == sorted(
+        (c.total for c in bd.categories), reverse=True
+    )
+
+
+def test_category_breakdown_missing_month_is_zero_and_empty_input():
+    feb = month_summary("2026-02", _month_txs(date(2026, 2, 3), [("-10", 2, "Transport")]))
+    mar = month_summary("2026-03", [])
+    row = category_breakdown([feb, mar]).categories[0]
+    assert row.months[1].expenses == D("0.00")
+    assert row.months[1].change == D("-10.00")
+    empty = category_breakdown([])
+    assert empty.categories == [] and empty.total_expenses == D("0.00")
+
+
+@given(st.lists(st.tuples(st.integers(1, 3), amounts), max_size=30))
+def test_category_breakdown_total_equals_month_summary_property(rows):
+    names = {1: "A", 2: "B", 3: "C"}
+    txs = [tx(date(2026, 3, 5), a, cid, names[cid]) for cid, a in rows]
+    s = month_summary(M, txs)
+    bd = category_breakdown([s])
+    assert bd.total_expenses == s.expenses
+    assert sum((c.total for c in bd.categories), D("0")) == s.expenses
+
+
+# --- advisor: calculator ---
+
+
+def test_evaluate_exact_decimal():
+    assert evaluate("12500 * 0.19") == D("2375.00")
+    assert evaluate("0.1 + 0.2") == D("0.30")
+    assert evaluate("-(2 + 3) * 2") == D("-10.00")
+    assert evaluate("2 ** 10") == D("1024.00")
+    assert evaluate("200 * 15%") == D("30.00")
+    assert isinstance(evaluate("1/3"), Decimal)
+
+
+@pytest.mark.parametrize(
+    "expr",
+    [
+        "x + 1",
+        "__import__('os')",
+        "abs(-1)",
+        "open('f')",
+        "2 ** 100000",
+        "9 ** 9 ** 9",
+        "1 +",
+        "",
+        "1/0",
+        "1" + "+1" * 100,  # 201 characters
+        "'a' * 3",
+        "[1]",
+    ],
+)
+def test_evaluate_rejects_invalid_input(expr):
+    with pytest.raises(ValueError):
+        evaluate(expr)
+
+
+def test_evaluate_200_characters_ok():
+    expr = "1" + "+1" * 99  # exactly 199 chars
+    assert len(expr) <= 200
+    assert evaluate(expr) == D("100.00")
+    assert evaluate("1" + " " * 199) == D("1.00")
+
+
+# --- advisor: savings plan ---
+
+
+def test_savings_plan_without_interest():
+    p = savings_plan(D("20000"), 24)
+    assert p.monthly == D("833.33")
+    assert p.months == 24 and p.goal == D("20000.00")
+
+
+def test_savings_plan_with_interest_is_lower_and_reaches_goal():
+    plain = savings_plan(D("20000"), 24)
+    p = savings_plan(D("20000"), 24, annual_rate_pct=D("5"))
+    assert p.monthly < plain.monthly
+    r = D("0.05") / 12
+    future = p.monthly * ((1 + r) ** 24 - 1) / r
+    assert abs(future - D("20000")) < D("15")  # rounding of the monthly amount only
+    assert p.monthly == p.monthly.quantize(D("0.01"))
+
+
+def test_savings_plan_with_start_amount_and_zero_rate():
+    assert savings_plan(D("20000"), 20, start_amount=D("5000")).monthly == D("750.00")
+    assert savings_plan(D("20000"), 24, annual_rate_pct=D("0")).monthly == D("833.33")
+
+
+@pytest.mark.parametrize("goal,months", [(D("0"), 12), (D("-5"), 12), (D("1000"), 0)])
+def test_savings_plan_invalid(goal, months):
+    with pytest.raises(ValueError):
+        savings_plan(goal, months)
+
+
+# --- advisor: chat usage ---
+
+
+def test_chat_usage_sums_and_per_tool_counts():
+    calls = [
+        LlmCallUsage("qwen3:8b", 1000, 50, 4000, 500, 2000),
+        LlmCallUsage("qwen3:8b", 1200, 150, 6000, 0, 3000),
+        LlmCallUsage("qwen3.5:9b", 10, 5, 100, 0, 0),
+    ]
+    tools = [
+        ToolCallUsage("get_portfolio", "builtin", "ok"),
+        ToolCallUsage("calculate", "builtin", "ok"),
+        ToolCallUsage("calculate", "builtin", "error"),
+    ]
+    u = chat_usage(calls, tools)
+    assert u.llm_calls == 3
+    assert (u.prompt_tokens, u.completion_tokens) == (2210, 205)
+    assert u.total_ms == 10100
+    assert u.models == ["qwen3:8b", "qwen3.5:9b"]
+    assert u.tokens_per_second == D("41.0")  # 205 tokens / 5 s
+    stats = {t.name: (t.calls, t.failures) for t in u.tools}
+    assert stats == {"get_portfolio": (1, 0), "calculate": (2, 1)}
+
+
+def test_chat_usage_empty_has_no_speed():
+    u = chat_usage([], [])
+    assert (u.llm_calls, u.prompt_tokens, u.completion_tokens) == (0, 0, 0)
+    assert u.tokens_per_second is None and u.models == [] and u.tools == []

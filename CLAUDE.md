@@ -1,6 +1,6 @@
 # Stockatoo (code name and Python package: `coffer`)
 
-Personal-finance web app (student project, 4 people). Python/FastAPI + PostgreSQL backend, React/TypeScript frontend. The AI assistant was removed and will be rebuilt for local LLMs after the refactor. Runs **locally only** during the refactoring (no deployment).
+Personal-finance web app (student project, 4 people). Python/FastAPI + PostgreSQL backend, React/TypeScript frontend. The AI assistant is **Stocky**, a chat on a local LLM (Ollama) in the "Doradca" tab (module `advisor`). Runs **locally only** during the refactoring (no deployment).
 
 ## Layout
 | Path | What |

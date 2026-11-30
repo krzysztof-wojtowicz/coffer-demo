@@ -1,0 +1,378 @@
+"""The tool registry and the built-in read-only tools.
+
+Every tool opens its own short DB session and filters by `ctx.user_id`. Money in results is a
+decimal string computed by `coffer.analytics`; the currency is stated once per result.
+"""
+
+import datetime as dt
+import json
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Annotated, Any
+
+from pydantic import BaseModel, Field, ValidationError
+from sqlalchemy.orm import Session, sessionmaker
+
+from coffer.analytics.calc import evaluate
+from coffer.analytics.planning import savings_plan
+from coffer.analytics.spending import category_breakdown
+from coffer.budget import service as budget
+from coffer.core.months import MonthStr, parse_month
+from coffer.market import service as market
+from coffer.portfolio import service as portfolio
+from coffer.profile import service as profile_service
+from coffer.transactions import service as transactions
+
+MAX_RESULT_CHARS = 8000
+CURRENCY = "PLN"
+MAX_RANGE_MONTHS = 36
+
+
+@dataclass(frozen=True)
+class ToolContext:
+    user_id: int
+    today: dt.date
+    session_factory: sessionmaker[Session]
+
+
+class ToolError(Exception):
+    """A failure the model should see (the text goes into the error result)."""
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str
+    label_pl: str
+    description: str
+    params: type[BaseModel]
+    run: Callable[[ToolContext, Any], dict[str, Any]]
+    source: str = "builtin"
+
+    def schema(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.params.model_json_schema(),
+            },
+        }
+
+
+@dataclass(frozen=True)
+class ToolOutcome:
+    status: str  # "ok" | "error"
+    result: dict[str, Any]
+    duration_ms: int
+
+
+class _NoParams(BaseModel):
+    pass
+
+
+class _MonthParams(BaseModel):
+    month: MonthStr = Field(description="Miesiąc w formacie RRRR-MM, np. 2026-10")
+
+
+class _RangeParams(BaseModel):
+    from_month: MonthStr = Field(description="Pierwszy miesiąc, RRRR-MM")
+    to_month: MonthStr = Field(description="Ostatni miesiąc, RRRR-MM")
+
+
+class _SearchParams(BaseModel):
+    text: str | None = Field(None, description="Fragment opisu transakcji")
+    category: str | None = Field(None, description="Dokładna nazwa kategorii")
+    date_from: dt.date | None = Field(None, description="Od daty (RRRR-MM-DD)")
+    date_to: dt.date | None = Field(None, description="Do daty włącznie (RRRR-MM-DD)")
+    limit: int = Field(20, ge=1, le=50)
+
+
+class _QuoteParams(BaseModel):
+    symbol: str = Field(description="Symbol giełdowy, np. AAPL lub PKO.WA")
+
+
+class _CalcParams(BaseModel):
+    expression: str = Field(description="Wyrażenie, np. 12500 * 0.19; dozwolone + - * / ** ( ) %")
+
+
+class _PlanParams(BaseModel):
+    goal: Annotated[Decimal, Field(gt=0, lt=Decimal(10) ** 12)] = Field(description="Cel w PLN")
+    months: int = Field(ge=1, le=600, description="Liczba miesięcy")
+    annual_rate_pct: Annotated[Decimal, Field(ge=0, le=100)] | None = Field(
+        None, description="Roczne oprocentowanie w procentach (opcjonalnie)"
+    )
+    start_amount: Annotated[Decimal, Field(ge=0, lt=Decimal(10) ** 12)] = Field(
+        Decimal(0), description="Kwota, którą już masz, w PLN"
+    )
+
+
+def _category(c: Any) -> dict[str, Any]:
+    return {"category": c.category_name, "expenses": c.expenses}
+
+
+def _month_summary(ctx: ToolContext, p: _MonthParams) -> dict[str, Any]:
+    with ctx.session_factory() as db:
+        s = budget.month_summary(db, ctx.user_id, p.month)
+    return {
+        "currency": CURRENCY,
+        "month": s.month,
+        "income": s.income,
+        "expenses": s.expenses,
+        "balance": s.balance,
+        "surplus": s.surplus,
+        "expenses_by_category": [_category(c) for c in s.by_category],
+    }
+
+
+def _spending(ctx: ToolContext, p: _RangeParams) -> dict[str, Any]:
+    start, _ = parse_month(p.from_month)
+    end, _ = parse_month(p.to_month)
+    count = (end.year - start.year) * 12 + end.month - start.month + 1
+    if count < 1:
+        raise ToolError("from_month musi być nie późniejszy niż to_month")
+    if count > MAX_RANGE_MONTHS:
+        raise ToolError(f"Zakres może mieć co najwyżej {MAX_RANGE_MONTHS} miesięcy")
+    with ctx.session_factory() as db:
+        summaries = budget.month_summaries(db, ctx.user_id, p.to_month, count)
+    b = category_breakdown(summaries)
+    return {
+        "currency": CURRENCY,
+        "months": b.months,
+        "total_expenses": b.total_expenses,
+        "categories": [
+            {
+                "category": r.category_name,
+                "total": r.total,
+                "by_month": [
+                    {
+                        "month": m.month,
+                        "expenses": m.expenses,
+                        "change_vs_previous_month": m.change,
+                        "change_pct": m.change_pct,
+                    }
+                    for m in r.months
+                ],
+            }
+            for r in b.categories
+        ],
+    }
+
+
+def _search(ctx: ToolContext, p: _SearchParams) -> dict[str, Any]:
+    with ctx.session_factory() as db:
+        rows = transactions.search(
+            db, ctx.user_id, p.text, p.category, p.date_from, p.date_to, p.limit
+        )
+    return {
+        "currency": CURRENCY,
+        "count": len(rows),
+        "transactions": [
+            {
+                "date": r.date,
+                "amount": r.amount,
+                "description": r.description,
+                "category": r.category_name,
+            }
+            for r in rows
+        ],
+    }
+
+
+def portfolio_view(result: portfolio.SummaryResult, limit: int | None = None) -> dict[str, Any]:
+    """Positions with the gap from the target allocation (also used by the snapshot)."""
+    s = result.summary
+    positions = sorted(s.positions, key=lambda p: p.value if p.value is not None else Decimal(-1))
+    positions.reverse()
+    return {
+        "currency": CURRENCY,
+        "note": "Wyceny z zapisanych notowań (bez pobierania z internetu). Pozycja z "
+        "priced_from_market=false nie ma notowania i jest wyceniona wg wartości ręcznej "
+        "lub kosztu zakupu.",
+        "total_value": s.total_value,
+        "total_gain": s.total_gain,
+        "total_gain_pct": s.total_gain_pct,
+        "positions": [
+            {
+                "name": p.name,
+                "symbol": p.symbol,
+                "asset_class": p.asset_class,
+                "quantity": p.quantity,
+                "value": p.value,
+                "priced_from_market": all(lot.value_source == "market" for lot in p.lots),
+                "share_pct": p.share_pct,
+                "gain": p.gain,
+                "gain_pct": p.gain_pct,
+            }
+            for p in positions[:limit]
+        ],
+        "allocation_gap": None
+        if result.target is None
+        else [
+            {
+                "asset_class": g.asset_class,
+                "current_pct": g.current_pct,
+                "target_pct": g.target_pct,
+                "gap_pp": g.gap_pp,
+            }
+            for g in result.target.classes
+        ],
+    }
+
+
+def _portfolio(ctx: ToolContext, _p: _NoParams) -> dict[str, Any]:
+    with ctx.session_factory() as db:
+        return portfolio_view(portfolio.summary(db, ctx.user_id, cached_only=True))
+
+
+def profile_view(db: Session, user_id: int) -> dict[str, Any] | None:
+    profile = profile_service.get(db, user_id)
+    if profile is None:
+        return None
+    return {
+        "horizon": profile.horizon,
+        "risk": profile.risk,
+        "preferred_classes": profile.preferred_classes,
+        "target_allocation_pct": {
+            t.asset_class: t.share_pct for t in profile_service.target(profile)
+        },
+    }
+
+
+def _profile(ctx: ToolContext, _p: _NoParams) -> dict[str, Any]:
+    with ctx.session_factory() as db:
+        view = profile_view(db, ctx.user_id)
+    return {"profile": view, "note": None if view else "Użytkownik nie ustawił profilu."}
+
+
+def _quote(ctx: ToolContext, p: _QuoteParams) -> dict[str, Any]:
+    with ctx.session_factory() as db:
+        quotes = market.stored_quotes(db, [p.symbol])
+    if not quotes:
+        raise ToolError("Brak notowania tego symbolu w pamięci podręcznej")
+    q = next(iter(quotes.values()))
+    return {
+        "symbol": q.symbol,
+        "price": q.price,
+        "currency": q.currency,
+        "change_pct": q.change_pct,
+        "as_of": q.as_of,
+    }
+
+
+def _calculate(_ctx: ToolContext, p: _CalcParams) -> dict[str, Any]:
+    try:
+        return {"expression": p.expression, "result": evaluate(p.expression)}
+    except ValueError as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def _plan(_ctx: ToolContext, p: _PlanParams) -> dict[str, Any]:
+    plan = savings_plan(p.goal, p.months, p.annual_rate_pct, p.start_amount)
+    return {
+        "currency": CURRENCY,
+        "monthly_amount": plan.monthly,
+        "months": plan.months,
+        "goal": plan.goal,
+        "start_amount": plan.start_amount,
+        "total_contributions": plan.total_contributions,
+        "interest_earned": plan.interest,
+    }
+
+
+def builtin_tools() -> dict[str, Tool]:
+    tools = [
+        Tool(
+            "get_month_summary",
+            "Sprawdzam podsumowanie miesiąca",
+            "Przychody, wydatki, nadwyżka i wydatki według kategorii w jednym miesiącu.",
+            _MonthParams,
+            _month_summary,
+        ),
+        Tool(
+            "spending_by_category",
+            "Liczę wydatki według kategorii",
+            "Wydatki według kategorii w zakresie miesięcy, ze zmianą względem poprzedniego "
+            "miesiąca.",
+            _RangeParams,
+            _spending,
+        ),
+        Tool(
+            "search_transactions",
+            "Szukam transakcji",
+            "Wyszukuje transakcje użytkownika po opisie, kategorii i datach (maks. 50).",
+            _SearchParams,
+            _search,
+        ),
+        Tool(
+            "get_portfolio",
+            "Przeglądam portfel",
+            "Pozycje portfela z wartością, zyskiem i różnicą względem docelowej alokacji.",
+            _NoParams,
+            _portfolio,
+        ),
+        Tool(
+            "get_profile",
+            "Sprawdzam profil inwestycyjny",
+            "Profil inwestycyjny użytkownika i docelowa alokacja aktywów.",
+            _NoParams,
+            _profile,
+        ),
+        Tool(
+            "get_quote",
+            "Sprawdzam notowanie",
+            "Ostatnie zapisane notowanie symbolu (bez pobierania z internetu).",
+            _QuoteParams,
+            _quote,
+        ),
+        Tool(
+            "calculate",
+            "Liczę",
+            "Dokładny kalkulator. Używaj go do każdej arytmetyki.",
+            _CalcParams,
+            _calculate,
+        ),
+        Tool(
+            "savings_plan",
+            "Planuję oszczędzanie",
+            "Miesięczna kwota potrzebna do osiągnięcia celu w danym czasie, "
+            "opcjonalnie z oprocentowaniem i kwotą startową.",
+            _PlanParams,
+            _plan,
+        ),
+    ]
+    return {t.name: t for t in tools}
+
+
+def _cut(result: dict[str, Any]) -> dict[str, Any]:
+    """JSON-safe result (Decimal and dates as strings), cut when over the size limit."""
+    text = json.dumps(result, default=str, ensure_ascii=False)
+    if len(text) <= MAX_RESULT_CHARS:
+        return json.loads(text)
+    return {"truncated": True, "partial_json": text[:MAX_RESULT_CHARS]}
+
+
+def call(
+    registry: dict[str, Tool], ctx: ToolContext, name: str, args: dict[str, Any]
+) -> ToolOutcome:
+    """Runs a tool; every failure becomes an error result for the model."""
+    started = time.monotonic()
+    tool = registry.get(name)
+    try:
+        if tool is None:
+            raise ToolError(f"Nieznane narzędzie: {name}")
+        try:
+            params = tool.params.model_validate(args)
+        except ValidationError as exc:
+            reasons = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
+            raise ToolError(f"Nieprawidłowe argumenty: {reasons}") from exc
+        status, result = "ok", _cut(tool.run(ctx, params))
+    except ToolError as exc:
+        status, result = "error", {"error": str(exc)}
+    except Exception as exc:
+        status, result = "error", {"error": f"Narzędzie nie zadziałało ({type(exc).__name__})"}
+    return ToolOutcome(status, result, int((time.monotonic() - started) * 1000))
+
+
+REGISTRY = builtin_tools()

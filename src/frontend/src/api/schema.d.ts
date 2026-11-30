@@ -387,6 +387,110 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/advisor/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Status */
+        get: operations["get_status_api_advisor_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/advisor/chats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Chats */
+        get: operations["list_chats_api_advisor_chats_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/advisor/chats/{chat_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Chat */
+        get: operations["get_chat_api_advisor_chats__chat_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Chat */
+        delete: operations["delete_chat_api_advisor_chats__chat_id__delete"];
+        options?: never;
+        head?: never;
+        /** Patch Chat */
+        patch: operations["patch_chat_api_advisor_chats__chat_id__patch"];
+        trace?: never;
+    };
+    "/api/advisor/chats/{chat_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Chat */
+        post: operations["stop_chat_api_advisor_chats__chat_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/advisor/chats/{chat_id}/advanced": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Advanced */
+        get: operations["get_advanced_api_advisor_chats__chat_id__advanced_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/advisor/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Send Message */
+        post: operations["send_message_api_advisor_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -408,6 +512,14 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdvancedOut */
+        AdvancedOut: {
+            usage: components["schemas"]["UsageOut"];
+            /** Llm Calls */
+            llm_calls: components["schemas"]["LlmCallOut"][];
+            /** Tool Calls */
+            tool_calls: components["schemas"]["ToolCallOut"][];
+        };
         /** AllocationOut */
         AllocationOut: {
             /**
@@ -488,6 +600,69 @@ export interface components {
             amount: string;
             /** Pct */
             pct: string | null;
+        };
+        /** ChatDetailOut */
+        ChatDetailOut: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Model */
+            model: string;
+            /** Thinking */
+            thinking: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+            /** Messages */
+            messages: components["schemas"]["MessageOut"][];
+        };
+        /** ChatOut */
+        ChatOut: {
+            /** Id */
+            id: number;
+            /** Title */
+            title: string;
+            /** Model */
+            model: string;
+            /** Thinking */
+            thinking: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Running
+             * @default false
+             */
+            running: boolean;
+        };
+        /** ChatPatch */
+        ChatPatch: {
+            /** Title */
+            title?: string | null;
+            /** Model */
+            model?: string | null;
+            /** Thinking */
+            thinking?: boolean | null;
         };
         /** ClassGapOut */
         ClassGapOut: {
@@ -709,12 +884,82 @@ export interface components {
             /** Error */
             error: string | null;
         };
+        /** LlmCallOut */
+        LlmCallOut: {
+            /** Id */
+            id: number;
+            /** Message Id */
+            message_id: number;
+            /** Seq */
+            seq: number;
+            /** Model */
+            model: string;
+            /** Prompt Version */
+            prompt_version: string;
+            /** Request */
+            request: {
+                [key: string]: unknown;
+            };
+            /** Response */
+            response: {
+                [key: string]: unknown;
+            };
+            /** Prompt Tokens */
+            prompt_tokens: number;
+            /** Completion Tokens */
+            completion_tokens: number;
+            /** Total Ms */
+            total_ms: number;
+            /** Load Ms */
+            load_ms: number;
+            /** Eval Ms */
+            eval_ms: number;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** LoginIn */
         LoginIn: {
             /** Email */
             email: string;
             /** Password */
             password: string;
+        };
+        /** MessageOut */
+        MessageOut: {
+            /** Id */
+            id: number;
+            /** Seq */
+            seq: number;
+            /** Role */
+            role: string;
+            /** Content */
+            content: string;
+            /** Thinking */
+            thinking: string | null;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Tool Calls
+             * @default []
+             */
+            tool_calls: components["schemas"]["ToolCallOut"][];
+        };
+        /** ModelOut */
+        ModelOut: {
+            /** Name */
+            name: string;
+            /** Thinking */
+            thinking: boolean;
         };
         /** MonthPointOut */
         MonthPointOut: {
@@ -939,6 +1184,28 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** SendIn */
+        SendIn: {
+            /** Chat Id */
+            chat_id?: number | null;
+            /** Content */
+            content: string;
+            /** Model */
+            model?: string | null;
+            /** Thinking */
+            thinking?: boolean | null;
+        };
+        /** StatusOut */
+        StatusOut: {
+            /** Available */
+            available: boolean;
+            /** Error */
+            error: string | null;
+            /** Models */
+            models: components["schemas"]["ModelOut"][];
+            /** Default Model */
+            default_model: string | null;
+        };
         /** TargetOut */
         TargetOut: {
             /** Classes */
@@ -955,6 +1222,53 @@ export interface components {
             asset_class: "stock" | "etf" | "bond" | "real_estate" | "commodity" | "crypto" | "cash";
             /** Share Pct */
             share_pct: number;
+        };
+        /** ToolCallOut */
+        ToolCallOut: {
+            /** Id */
+            id: number;
+            /** Message Id */
+            message_id: number;
+            /** Llm Call Id */
+            llm_call_id: number;
+            /** Call Id */
+            call_id: string;
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
+            /** Source */
+            source: string;
+            /** Args */
+            args: {
+                [key: string]: unknown;
+            };
+            /** Result */
+            result: {
+                [key: string]: unknown;
+            };
+            /** Status */
+            status: string;
+            /** Duration Ms */
+            duration_ms: number;
+            /** Text Offset */
+            text_offset: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ToolStatOut */
+        ToolStatOut: {
+            /** Name */
+            name: string;
+            /** Source */
+            source: string;
+            /** Calls */
+            calls: number;
+            /** Failures */
+            failures: number;
         };
         /** TransactionCreate */
         TransactionCreate: {
@@ -1029,6 +1343,25 @@ export interface components {
          * @enum {integer}
          */
         TrendWindow: 3 | 6 | 12;
+        /** UsageOut */
+        UsageOut: {
+            /** Llm Calls */
+            llm_calls: number;
+            /** Prompt Tokens */
+            prompt_tokens: number;
+            /** Completion Tokens */
+            completion_tokens: number;
+            /** Total Ms */
+            total_ms: number;
+            /** Eval Ms */
+            eval_ms: number;
+            /** Tokens Per Second */
+            tokens_per_second: string | null;
+            /** Models */
+            models: string[];
+            /** Tools */
+            tools: components["schemas"]["ToolStatOut"][];
+        };
         /** UserOut */
         UserOut: {
             /** Id */
@@ -1964,6 +2297,234 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PortfolioSummaryOut"];
+                };
+            };
+        };
+    };
+    get_status_api_advisor_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StatusOut"];
+                };
+            };
+        };
+    };
+    list_chats_api_advisor_chats_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatOut"][];
+                };
+            };
+        };
+    };
+    get_chat_api_advisor_chats__chat_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatDetailOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_chat_api_advisor_chats__chat_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    patch_chat_api_advisor_chats__chat_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChatPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChatOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_chat_api_advisor_chats__chat_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_advanced_api_advisor_chats__chat_id__advanced_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chat_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdvancedOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    send_message_api_advisor_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SendIn"];
+            };
+        };
+        responses: {
+            /** @description SSE stream */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

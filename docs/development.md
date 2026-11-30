@@ -44,6 +44,20 @@ Log in at <http://localhost:5173> with `demo@coffer.local` / `coffer-demo-2026`.
 | `COFFER_COOKIE_SECURE` | `false` | `true` behind HTTPS |
 | `COFFER_COOKIE_SAMESITE` | `lax` | `lax` or `strict` |
 | `COFFER_PRICE_REFRESH_MINUTES` | `0` | background quote refresh every N minutes (1–1440); `0` = off; manual: `make prices` |
+| `COFFER_OLLAMA_URL` | `http://localhost:11434` | Ollama server used by the advisor |
+| `COFFER_OLLAMA_MODEL` | `qwen3:8b` | default model for new chats |
+| `COFFER_OLLAMA_NUM_CTX` | `16384` | context window sent to Ollama (min 2048) |
+| `COFFER_OLLAMA_TIMEOUT_S` | `120` | idle read timeout per LLM call, in seconds |
+| `COFFER_ADVISOR_MAX_TOOL_ROUNDS` | `6` | max LLM and tool rounds per answer |
+
+### Advisor (Ollama)
+Optional: the app and tests run without it, but the "Doradca" chat needs it.
+1. Install Ollama from <https://ollama.com> and start it (`ollama serve`; the desktop app does this itself).
+2. `ollama pull qwen3:8b` (the default; any installed model that supports tool calling shows up in the model picker).
+3. Run `make migrate` so migration `0013` creates the advisor tables.
+4. Open "Doradca" in the app. If Ollama is down, the page shows "Stocky jest offline" and saved chats stay readable.
+
+All other advisor tests use a scripted fake LLM. The one test marked `ollama` does a real round trip and is skipped when Ollama is unreachable: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m ollama"`.
 
 ## 4. Troubleshooting
 

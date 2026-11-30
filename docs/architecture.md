@@ -4,7 +4,7 @@ How Stockatoo is built: key decisions, stack, modules and the local runtime. The
 
 **Guiding principle: the core computes.** Every number the user sees (totals, shares, gains) comes from `coffer.analytics`, which makes exact totals (N04) true by construction.
 
-**The AI assistant was removed** during the refactoring and will be rebuilt for local LLMs afterwards (see the [roadmap](roadmap.md)). F31–F38 and N03 are currently unimplemented.
+**The AI assistant is Stocky**, a chat on a local LLM through Ollama (module `coffer.advisor`, see §4). It only reads the user's data through tools whose numbers come from `coffer.analytics`. Internet access and MCP (F34, F35) are planned in `add-advisor-mcp` (see the [roadmap](roadmap.md)).
 
 ## Contents
 1. [Decisions and stack](#1-decisions-and-stack)
@@ -51,14 +51,16 @@ flowchart LR
 
     pg[("PostgreSQL 16")]
     yahoo{{"Yahoo Finance<br/>(yfinance)"}}
+    ollama{{"Ollama<br/>(local LLM)"}}
 
     user -->|"HTTPS"| web
     web -->|"JSON /api/*, session cookie"| api
     api -->|"SQL (psycopg)"| pg
     api -->|"quotes, FX rates"| yahoo
+    api -->|"chat, HTTP :11434"| ollama
 ```
 
-The SPA talks only to the API under `/api/*`. The API stores data in Postgres, fetches market data from Yahoo Finance, and caches quotes in `market_quotes`, refreshed by the price job.
+The SPA talks only to the API under `/api/*`. The API stores data in Postgres, fetches market data from Yahoo Finance, and caches quotes in `market_quotes`, refreshed by the price job. The advisor talks to a local Ollama server only; chat data never leaves the machine (N03), and the app works without Ollama (N08).
 
 ---
 
@@ -71,15 +73,17 @@ flowchart LR
     api["make dev-api<br/>uvicorn coffer.main:app :8000"]
     pg[("Postgres 16 in Docker<br/>compose.yaml :5432")]
     yahoo{{"Yahoo Finance"}}
+    ollama{{"Ollama :11434<br/>ollama serve"}}
     prices["make prices<br/>(coffer.scripts.refresh_prices)"]
 
     browser --> vite --> api --> pg
     api -.-> yahoo
+    api -.-> ollama
     prices -.-> yahoo
     prices -.-> pg
 ```
 
-The Vite proxy keeps the API on the same origin as the SPA, so the `coffer_session` cookie (`HttpOnly`, `SameSite=Lax`) needs no CORS. `OriginMiddleware` rejects (403) POST/PUT/PATCH/DELETE requests whose `Origin` is not in `COFFER_ALLOWED_ORIGINS`. Migrations run with `make migrate`; quotes are refreshed with `make prices` or the optional in-process thread (`COFFER_PRICE_REFRESH_MINUTES`). Setup: [development.md](development.md).
+The Vite proxy keeps the API on the same origin as the SPA, so the `coffer_session` cookie (`HttpOnly`, `SameSite=Lax`) needs no CORS. `OriginMiddleware` rejects (403) POST/PUT/PATCH/DELETE requests whose `Origin` is not in `COFFER_ALLOWED_ORIGINS`. Migrations run with `make migrate`; quotes are refreshed with `make prices` or the optional in-process thread (`COFFER_PRICE_REFRESH_MINUTES`). Ollama is optional: without it the Doradca page shows Stocky as offline. Setup: [development.md](development.md).
 
 ---
 
@@ -101,11 +105,12 @@ flowchart LR
         profile["coffer.profile"]
         portfolio["coffer.portfolio"]
         market["coffer.market<br/>service, scheduler"]
+        advisor["coffer.advisor<br/>llm, tools, loop, runs"]
         analytics["coffer.analytics<br/>(pure: month, trend,<br/>net_worth, portfolio, allocation (target, gap), shares, ...)"]
         core["coffer.core<br/>config, db, money, months, origin"]
     end
 
-    main --> accounts & transactions & budget & cash & imports & profile & portfolio & market
+    main --> accounts & transactions & budget & cash & imports & profile & portfolio & market & advisor
     main -->|"OriginMiddleware"| core
     main -->|"start_price_scheduler"| market
     scripts --> main
@@ -135,6 +140,14 @@ flowchart LR
     portfolio -.->|"valuation, loaded lazily"| market
     portfolio --> accounts
     portfolio --> core
+    advisor -->|"month_summary, spending, calc, savings_plan, usage"| analytics
+    advisor -->|"service: summaries, search"| transactions
+    advisor --> budget
+    advisor --> portfolio
+    advisor --> profile
+    advisor --> market
+    advisor --> accounts
+    advisor --> core
     market -->|"money.quantize"| core
     market --> accounts
     analytics -->|"money, months"| core
@@ -143,13 +156,41 @@ flowchart LR
     class analytics pure
 ```
 
-An arrow means "imports / uses". `import-linter` enforces nine contracts: **"Analytics is pure"** (`coffer.analytics` may not import `sqlalchemy`, `fastapi` or `coffer.core.db`) and eight **"<module> does not read other modules' models"** contracts (a module may not import another module's `models`). Modules use each other only through `service.py` or public `analytics` dataclasses; all routers import `coffer.accounts.deps.CurrentUser` by convention. `portfolio` loads `market.service` lazily so it works without market data.
+An arrow means "imports / uses". `import-linter` enforces ten contracts: **"Analytics is pure"** (`coffer.analytics` may not import `sqlalchemy`, `fastapi` or `coffer.core.db`), eight **"<module> does not read other modules' models"** contracts (a module may not import another module's `models`) and **"No module imports the advisor"**. Modules use each other only through `service.py` or public `analytics` dataclasses; all routers import `coffer.accounts.deps.CurrentUser` by convention. `portfolio` loads `market.service` lazily so it works without market data.
+
+**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of eight read-only tools (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to `COFFER_ADVISOR_MAX_TOOL_ROUNDS`, then a final call without tools. `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
+
+**Stream flow.** `POST /api/advisor/messages` validates first (404 / 409 / 422 / 503, no chat is created on failure), closes the request's DB session, then streams Server-Sent Events from a generator that uses short-lived sessions.
+
+```mermaid
+sequenceDiagram
+    participant SPA as SPA (lib/sse.ts)
+    participant API as advisor API
+    participant Loop as loop.py
+    participant LLM as Ollama
+    participant DB as Postgres
+    SPA->>API: POST /api/advisor/messages
+    API->>DB: save chat and user message
+    API-->>SPA: event chat, user_message
+    loop until no tool call (max rounds)
+        Loop->>LLM: messages + tools (stream)
+        LLM-->>Loop: thinking / text deltas
+        Loop-->>SPA: event thinking, text
+        Loop->>DB: run tool (read-only, user_id)
+        Loop-->>SPA: event tool_call, tool_result
+    end
+    API->>DB: save answer and LLM calls
+    API-->>SPA: event done (status)
+    SPA->>API: POST /chats/{id}/stop (cancel)
+```
+
+Endpoints under `/api/advisor`: `status`, `chats` (list, get, patch, delete), `chats/{id}/stop`, `chats/{id}/advanced`, `messages`. Stopped or broken answers are kept with status `stopped` / `failed`; on startup, `streaming` messages are marked `failed`.
 
 ---
 
 ## 5. Frontend
 
-Routes (`App.tsx`): `/` (Summary), `/transactions`, `/portfolio`, `/account`, `/login`, `/register`. Old `/import` redirects to `/transactions` and `/profile` to `/account`. CSV import and the add form are expandable panels in `TransactionsPage`; filters (month, type, category, source) and sorting (date, amount) run in the browser on one month's list. `AccountPage` combines the investment profile with security settings. Shared UI components live in `components/ui` (custom `Select`, `DatePicker`, `ConfirmDialog`, portal popover). All UI text is Polish (N06) in `i18n/pl.ts`; amounts arrive as strings and are only formatted, never summed.
+Routes (`App.tsx`): `/` (Summary), `/transactions`, `/portfolio`, `/doradca/:chatId?` (advisor chat), `/doradca/:chatId/zaawansowane` (advanced view), `/account`, `/login`, `/register`. Old `/import` redirects to `/transactions` and `/profile` to `/account`. CSV import and the add form are expandable panels in `TransactionsPage`; filters (month, type, category, source) and sorting (date, amount) run in the browser on one month's list. `AccountPage` combines the investment profile with security settings. The advisor feature (`features/advisor`) reads the SSE stream with `lib/sse.ts` and `useAdvisorStream`, renders answers as Markdown (`react-markdown`) and animates the `Logo` crest while Stocky works. Shared UI components live in `components/ui` (custom `Select`, `DatePicker`, `ConfirmDialog`, portal popover). All UI text is Polish (N06) in `i18n/pl.ts`; amounts arrive as strings and are only formatted, never summed.
 
 **Look and shared pieces.** The theme is dark only; there is no theme switch. Colours, fonts and radii are semantic tokens in `index.css` (`@theme static`): `bg`, `surface`, `surface-2`, `border`, `text`, `muted`, `accent`, `positive`, `negative`, `warning`, `info` and the categorical `chart-1..7`. Feature code uses tokens only, so restyling means editing tokens or shared components. Geist and Geist Mono are self-hosted through `@fontsource-variable/*` (imported in `main.tsx`); no font CDN is used.
 
@@ -224,6 +265,10 @@ erDiagram
     users ||--o| investment_profiles : "has profile"
     users ||--o{ holdings : "has holdings"
     users ||--o| opening_balances : "opening balance"
+    users ||--o{ advisor_chats : "has chats"
+    advisor_chats ||--o{ advisor_messages : "has"
+    advisor_messages ||--o{ advisor_llm_calls : "made of"
+    advisor_llm_calls ||--o{ advisor_tool_calls : "requested"
 
     users {
         int id PK
@@ -293,6 +338,43 @@ erDiagram
         numeric amount "NUMERIC(14,2)"
         date as_of
         timestamptz updated_at
+    }
+    advisor_chats {
+        int id PK
+        int user_id FK "CASCADE"
+        varchar title "80"
+        varchar model "100"
+        bool thinking
+        timestamptz updated_at
+    }
+    advisor_messages {
+        int id PK
+        int user_id FK "CASCADE"
+        int chat_id FK "CASCADE"
+        int seq "UK with chat_id"
+        varchar role "user, assistant"
+        text content
+        text thinking
+        varchar status "complete, streaming, stopped, failed"
+    }
+    advisor_llm_calls {
+        int id PK
+        int message_id FK "CASCADE"
+        int seq
+        jsonb request
+        jsonb response
+        int prompt_tokens
+        int completion_tokens
+        varchar status "ok, error"
+    }
+    advisor_tool_calls {
+        int id PK
+        int llm_call_id FK "CASCADE"
+        varchar name
+        jsonb args
+        jsonb result
+        int text_offset
+        varchar status "ok, error"
     }
     market_quotes {
         varchar symbol PK "20"

@@ -5,6 +5,14 @@ What's left. Planned work with a spec lives in [`openspec/changes/`](../openspec
 ## Active changes
 | Change | Summary |
 |---|---|
+| `add-advisor-chat` | Done (archived 2026-11-30). "Doradca" tab: chat with Stocky on a local LLM (Ollama), read-only data tools shown in the chat, saved chats, "Zaawansowane" view with raw LLM exchanges, preset questions (F31–F33, F36–F38, N03, N08) |
+| `add-advisor-mcp` | After `add-advisor-chat`: MCP client, our own `stockatoo-market` MCP server, web page reading and optional web search, sources under answers, privacy guard for outbound tool arguments (F34, F35, N07) |
+
+## Parked changes
+In [`openspec/parked/`](../openspec/parked); move one back to `openspec/changes/` to resume.
+
+| Change | Summary |
+|---|---|
 | `add-transaction-server-filtering` | Server-side filters, sorting and paging of transactions (breaking response shape) |
 | `improve-ui-kit-accessibility` | Keyboard and ARIA support in `Select`, `DatePicker`, `ConfirmDialog`, popover |
 | `add-net-worth-history` | Monthly cash-balance chart on the summary page |
@@ -15,7 +23,10 @@ What's left. Planned work with a spec lives in [`openspec/changes/`](../openspec
 - F09: export all user data to CSV (also the "export before deleting the account" path).
 - F16: store savings goals (not implemented).
 - F18: forecast the month-end balance.
-- **AI assistant (F31–F38, N03):** removed during the refactor (see [history.md](history.md)); the requirements are currently unimplemented. It will be rebuilt for local LLMs after the refactor, as a new OpenSpec change designed from scratch.
+**Advisor (Stocky), after the two active changes**
+- **Knowledge base of Polish regulations and taxes (RAG):** curated sources (the PIT act including the 19% capital-gains tax, the IKE/IKZE act, treasury bonds, crypto taxation, a PIT-38 guide) split by article and embedded with a multilingual model through Ollama (e.g. `bge-m3`; `nomic-embed-text` is weak in Polish). Stored in pgvector (Compose image `pgvector/pgvector:pg16`) with source, article and effective date, and exposed as one more advisor tool, `search_knowledge`, whose answers cite the act and its version date. Rules change yearly (IKE/IKZE limits), so each passage needs an effective date and a refresh path. RAG is meant for this text corpus, not for the user's own data; see the archived `add-advisor-chat` design D5.
+- **Write tools:** let Stocky propose changes (re-categorise transactions, update the investment profile) that the user confirms before they are applied.
+- Validating every number in Stocky's text against tool results.
 - Duplicate warning when adding or editing a transaction manually.
 - Real bank CSV formats (as configuration, not classes).
 

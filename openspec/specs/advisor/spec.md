@@ -1,0 +1,254 @@
+# advisor Specification
+
+## Purpose
+
+The advisor: a chat with Stocky, the Stockatoo cockatoo, run on a local LLM. Stocky answers questions about the user's own finances from a data snapshot and read-only tools, shows every tool call, and keeps chats with an advanced view of the raw LLM exchange. Covers F31–F33, F36–F38, and N03 and N08 for the assistant.
+
+## Requirements
+
+### Requirement: Advisor tab (F38)
+A logged-in user SHALL reach the advisor from a navbar link "Doradca" at `/doradca`, placed after "Portfel". The page SHALL show a chat sidebar and a conversation area. Opening `/doradca` SHALL show a new, empty chat. `/doradca/:chatId` SHALL open a saved chat.
+
+#### Scenario: Open the advisor
+- **WHEN** a logged-in user clicks "Doradca" in the navbar
+- **THEN** `/doradca` opens with the chat sidebar and an empty new chat, and the "Doradca" link is highlighted as active
+
+#### Scenario: Another user's chat in the URL
+- **WHEN** a user opens `/doradca/:chatId` for a chat that belongs to someone else or does not exist
+- **THEN** the API responds 404 and the page shows "Nie znaleziono czatu." with a link to a new chat
+
+### Requirement: Stocky persona
+The assistant SHALL be presented as "Stocky", with the cockatoo logo as its avatar on every assistant message. It SHALL answer in Polish. While an answer is being generated, the avatar's crest SHALL animate. Below the message input, the page SHALL always show "Stocky może się mylić. To nie jest porada inwestycyjna."
+
+#### Scenario: Assistant message
+- **WHEN** Stocky's answer is shown
+- **THEN** it has the cockatoo avatar and the name "Stocky", and the disclaimer is visible below the input
+
+#### Scenario: Working indicator
+- **WHEN** an answer is being streamed or a tool is running
+- **THEN** the crest of Stocky's avatar animates, and it stops when the answer ends
+
+### Requirement: Saved chats
+The system SHALL store each chat with its messages for its user. The user SHALL be able to list their chats (most recently active first, grouped in the sidebar as "Dzisiaj", "Wczoraj", "Ostatnie 7 dni" and "Starsze"), open one, rename it and delete it after confirmation. Every chat endpoint SHALL respond 404 for another user's chat.
+
+#### Scenario: Chat appears after the first message
+- **WHEN** the user sends the first message in a new chat
+- **THEN** the chat is saved and appears at the top of the sidebar under "Dzisiaj"
+
+#### Scenario: Empty new chat is not saved
+- **WHEN** the user opens a new chat and leaves without sending anything
+- **THEN** no chat is created
+
+#### Scenario: Rename and delete
+- **WHEN** the user renames a chat to "Wakacje 2027" and then deletes another chat after confirming
+- **THEN** the sidebar shows "Wakacje 2027", the deleted chat is gone with all its messages, and opening its URL gives "Nie znaleziono czatu."
+
+#### Scenario: Isolation
+- **WHEN** user B requests, renames, deletes or sends a message to user A's chat
+- **THEN** each request responds 404 and A's chat is unchanged
+
+### Requirement: Chat title
+A new chat's title SHALL be the first user message with whitespace collapsed, shortened to 60 characters with "…" when longer. A renamed title SHALL be 1–80 characters after trimming; otherwise the system SHALL respond 422.
+
+#### Scenario: Long first message
+- **WHEN** the first message is 150 characters long
+- **THEN** the chat title is its first 60 characters followed by "…"
+
+#### Scenario: Blank rename
+- **WHEN** the user renames a chat to "   "
+- **THEN** the system responds 422 and the title is unchanged
+
+### Requirement: Streaming answers
+Sending a message SHALL store it and stream Stocky's answer as it is generated: thinking (when enabled), text, tool calls with their results, and a final event with token usage. A message SHALL be 1–4000 characters after trimming; otherwise the system SHALL respond 422 and store nothing.
+
+#### Scenario: Answer streams in
+- **WHEN** the user sends "Podsumuj mój ostatni miesiąc"
+- **THEN** the message appears at once, Stocky's text appears progressively, and when it ends the answer is saved with its token usage
+
+#### Scenario: Message too long
+- **WHEN** the user sends a message of 4001 characters
+- **THEN** the system responds 422 and neither the message nor an answer is stored
+
+### Requirement: One answer at a time
+A user SHALL have at most one answer being generated at a time. Sending a message while another answer of the same user is still running SHALL respond 409 with "Stocky wciąż odpowiada. Poczekaj albo zatrzymaj odpowiedź.", and the input SHALL be disabled in the UI while an answer runs.
+
+#### Scenario: Second message during an answer
+- **WHEN** an answer is running and the same user sends another message, in this or another chat
+- **THEN** the system responds 409 and stores nothing
+
+### Requirement: Stop an answer
+The user SHALL be able to stop a running answer with "Zatrzymaj". The text generated so far SHALL be kept and saved as a stopped answer, and no further tool calls SHALL start.
+
+#### Scenario: Stop mid-answer
+- **WHEN** the user clicks "Zatrzymaj" while Stocky is writing
+- **THEN** generation ends within a few seconds, the partial answer is saved and labelled "Zatrzymano", and the user can send a new message
+
+### Requirement: Failed answer
+When the LLM fails or times out during an answer, the system SHALL end the stream with an error. It SHALL keep the user's message, save the partial answer marked as failed, and show "Stocky nie mógł dokończyć odpowiedzi. Spróbuj ponownie."
+
+#### Scenario: Ollama stops mid-answer
+- **WHEN** the LLM connection drops while Stocky is writing
+- **THEN** the chat shows the partial answer with the error text, and both messages stay saved
+
+### Requirement: Financial snapshot (F32)
+Every LLM call SHALL include a snapshot of the user's data, computed when the answer starts:
+- today's date
+- the investment profile and target allocation, or a note that none is set
+- the last full month's income, expenses, surplus and top expense categories
+- net worth
+- the 10 largest portfolio positions with value, share and gain, and the gap from the target allocation
+
+#### Scenario: Question answered from the snapshot
+- **WHEN** a user with a saved profile asks "Jaki mam profil inwestycyjny?"
+- **THEN** the request sent to the LLM contains the profile's horizon, risk and preferred classes, as the raw view of that call shows
+
+#### Scenario: New user with no data
+- **WHEN** a user with no transactions, holdings or profile sends a message
+- **THEN** the snapshot states that each part is empty, and Stocky's answer can suggest adding data
+
+### Requirement: Read-only data tools (F31, F33, F36, F37)
+During an answer, Stocky SHALL be able to call these tools:
+- month summary
+- spending by category over a date range with month-over-month change
+- transaction search by text, category and dates (at most 50 rows)
+- portfolio positions
+- investment profile with target allocation
+- the cached quote of a symbol
+- a calculator
+- a savings plan (monthly amount for a goal and a period, with optional interest)
+
+Every tool SHALL read only the current user's data. No tool SHALL change any data.
+
+#### Scenario: Spending question uses a tool
+- **WHEN** the user asks "Ile wydałem na jedzenie od sierpnia do października 2026?"
+- **THEN** Stocky calls the spending tool for 2026-08..2026-10, and the amount in its answer matches the tool result
+
+#### Scenario: Data stays unchanged
+- **WHEN** a chat with any number of tool calls ends
+- **THEN** the user's transactions, holdings, profile and opening balance are exactly as before
+
+#### Scenario: Tool isolation
+- **WHEN** user A's chat calls the transaction search tool
+- **THEN** the result contains only A's transactions
+
+### Requirement: Computed numbers in tool results (N04)
+Every money amount and share in a tool result SHALL be computed by the app's analytics with exact decimal arithmetic, and passed to the model as a decimal string with its currency. The system prompt SHALL tell the model to take numbers from tools and use the calculator instead of doing arithmetic itself.
+
+#### Scenario: Exact totals
+- **WHEN** the spending tool returns a category total
+- **THEN** it equals, to the grosz, the total the Summary page shows for the same category and months
+
+#### Scenario: Calculator
+- **WHEN** Stocky calls the calculator with "12500 * 0.19"
+- **THEN** the result is "2375.00", computed with exact decimals, and an invalid expression returns an error result, not a crash
+
+### Requirement: Tool-call limits and errors
+One answer SHALL make at most 6 rounds of tool calls. After the last round, the model SHALL be asked for a final answer without tools. A call to an unknown tool, with invalid arguments, or one that fails SHALL return an error result to the model, be shown as failed, and not end the answer.
+
+#### Scenario: Invalid arguments
+- **WHEN** the model calls the spending tool with month "2026-13"
+- **THEN** the tool call is shown as failed with the reason, the model receives the error, and the answer continues
+
+#### Scenario: Too many rounds
+- **WHEN** the model keeps calling tools for 6 rounds
+- **THEN** no further tool runs, and Stocky gives a final text answer
+
+### Requirement: Tool calls shown in the chat
+Each tool call SHALL appear in the assistant message, where it happened, as a compact row:
+- a Polish label (for example "Liczę wydatki według kategorii")
+- its key arguments
+- a running, success or failed state
+- its duration
+
+Expanding the row SHALL show the arguments and the result. Saved chats SHALL show the same rows.
+
+#### Scenario: Running tool
+- **WHEN** Stocky calls a tool
+- **THEN** a row with the tool's label and a spinner appears before the answer text continues
+
+#### Scenario: Expand a finished call
+- **WHEN** the user expands a finished tool-call row
+- **THEN** it shows the arguments and the result, formatted and readable
+
+### Requirement: Thinking toggle
+A chat SHALL have a thinking setting, off by default. The toggle SHALL be shown only when the chosen model supports thinking. With thinking on, the model's reasoning SHALL be streamed into a collapsed block "Stocky się zastanawia…" above the answer, and stored with the answer.
+
+#### Scenario: Thinking on
+- **WHEN** thinking is on and the user sends a message
+- **THEN** a collapsed "Stocky się zastanawia…" block appears, the user can expand it to read the reasoning, and the answer follows
+
+#### Scenario: Thinking off
+- **WHEN** thinking is off
+- **THEN** the model is asked not to think, and no reasoning block is shown
+
+### Requirement: Preset questions
+A new chat SHALL show Stocky's greeting and preset questions as buttons. Clicking one SHALL send it as the first message. The presets SHALL be:
+- "Gdzie mogę zaoszczędzić?"
+- "Podsumuj mój ostatni miesiąc"
+- "Jakie są 3 najlepsze opcje inwestycyjne dla mnie teraz?"
+- "Jak mój portfel wypada względem mojego profilu?"
+- "Na co wydaję najwięcej i jak to się zmienia?"
+- "Ile muszę odkładać, żeby uzbierać 20 000 zł w 2 lata?"
+
+#### Scenario: Start from a preset
+- **WHEN** the user clicks "Gdzie mogę zaoszczędzić?" in a new chat
+- **THEN** the chat is created with that message and Stocky starts answering
+
+#### Scenario: Presets only in an empty chat
+- **WHEN** a chat has at least one message
+- **THEN** the preset buttons are not shown
+
+### Requirement: Model choice
+The system SHALL list the installed local models that support tool calling, with whether each supports thinking, and a default model (configurable, `qwen3:8b` by default). A new chat SHALL use the default. The user SHALL be able to change the model of a chat, and each LLM call SHALL record the model it used.
+
+#### Scenario: Model without tool support
+- **WHEN** an installed model does not support tool calling
+- **THEN** it is not offered in the model picker
+
+#### Scenario: Change model mid-chat
+- **WHEN** the user switches a chat from `qwen3:8b` to `qwen3.5:9b` and sends a message
+- **THEN** the new answer is generated by `qwen3.5:9b`, and the advanced view lists both models
+
+### Requirement: Advanced view overview
+Each chat SHALL have a "Zaawansowane" button in the sidebar entry and the chat header. It opens the chat's advanced view. The view's overview SHALL show:
+- the models used
+- the number of LLM calls
+- prompt and completion tokens (total and per call)
+- the total generation time and tokens per second
+- the tool calls per tool, with failures
+
+#### Scenario: Stats after an answer with tools
+- **WHEN** the user opens "Zaawansowane" for a chat whose one answer used two LLM calls and one tool call
+- **THEN** the overview shows 2 LLM calls, their summed tokens, the model, and the tool with 1 call
+
+### Requirement: Advanced view raw exchange
+The advanced view SHALL show a timeline of the chat's LLM calls and tool calls in order. For each LLM call, it SHALL show the exact request sent to the LLM (system prompt, snapshot, history, tool definitions and options) and the full response (text, thinking, tool calls and the LLM's statistics), unformatted.
+
+#### Scenario: Raw request
+- **WHEN** the user opens the raw request of an LLM call
+- **THEN** it shows the request as sent, including the system prompt with the snapshot, and it can be copied
+
+### Requirement: Works without AI (N08)
+The advisor page SHALL show whether the LLM is reachable. When it is not, the page SHALL show "Stocky jest offline. Uruchom Ollamę (`ollama serve`) i odśwież stronę." and disable sending. Saved chats and their advanced views SHALL stay readable. Sending a message SHALL respond 503 with that text. No other page SHALL depend on the LLM.
+
+#### Scenario: Ollama not running
+- **WHEN** Ollama is not running and the user opens "Doradca"
+- **THEN** the offline message is shown, the input is disabled, and saved chats still open
+
+#### Scenario: No tool-capable model installed
+- **WHEN** Ollama runs but no installed model supports tool calling
+- **THEN** the page shows "Brak modelu obsługującego narzędzia. Zainstaluj np. `ollama pull qwen3:8b`." and disables sending
+
+### Requirement: Privacy of advisor data (N03)
+User data and chat content SHALL be sent only to the configured Ollama server, which is local by default, and to no other service. Prompts and tool results SHALL NOT contain the user's e-mail, password, session token or database identifiers.
+
+#### Scenario: Prompt contents
+- **WHEN** any LLM request of a chat is inspected in the raw view
+- **THEN** it contains no e-mail address, session token or database id of the user, their transactions or their holdings
+
+### Requirement: Long chats
+When a chat's history would not fit the model's context, the oldest messages SHALL be left out of the LLM request. The system prompt, the snapshot and the latest user message SHALL always be included. The raw view SHALL show what was actually sent.
+
+#### Scenario: Very long chat
+- **WHEN** a chat has more history than fits the context window
+- **THEN** the request omits the oldest turns but still contains the system prompt, the snapshot and the new message
