@@ -57,6 +57,9 @@ Until the refactoring, the app ran on free plans: the SPA on Vercel, which rewro
 ## AI assistant removed (Nov 2026)
 To simplify the refactoring, the AI assistant was removed (change `remove-ai-agent`): the `coffer.agent` module, all LLM clients (Ollama, OpenAI, Gemini, Anthropic), the MCP market server, `/api/agent/*`, `GET /api/market/quotes`, the assistant tab, and the tables `agent_runs`, `suggestions` and `llm_usage_daily` (dropped by a new migration). The investment profile, quotes, FX and the price job stay. Stages 2, 3 and 5 above describe the assistant as it was. It will be rebuilt for local LLMs after the refactor (see the [roadmap](roadmap.md)).
 
+## Advisor chat (Nov 2026)
+Change `add-advisor-chat`: the assistant is back as **Stocky**, a chat in the "Doradca" tab on a local LLM through Ollama (default `qwen3:8b`). New module `coffer.advisor` (migration `0013`: `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls`), streamed answers over SSE with a stop button, a financial snapshot plus eight read-only tools whose numbers come from new `coffer.analytics` functions (`spending`, `calc`, `planning`, `usage`), visible tool calls, optional thinking, saved chats, preset questions, a model picker and the "Zaawansowane" view (overview, timeline, raw requests). Works without Ollama (N08); everything stays local (N03). It replaces the assistant removed above; the old multi-provider design was not restored. Internet and MCP follow in `add-advisor-mcp`.
+
 ## UI refactor (Nov 2026)
 Change `ui-refactor`: the light/dark/system theme switch was removed and the app is dark only ("night ledger" tokens, including `chart-1..7`). Duplicated markup became shared `Signed`, `Stat`, `Bar`, `BarList`; `lib/money.ts` was folded into `lib/format.ts`; the allocation bars became an SVG donut (`AllocationChart`); Geist fonts are self-hosted. Behaviour is unchanged. See [architecture.md](architecture.md) §5.
 

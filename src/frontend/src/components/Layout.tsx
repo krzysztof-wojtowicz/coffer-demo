@@ -1,4 +1,4 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { NavLink, Outlet, useLocation } from 'react-router-dom'
 import { useLogout } from '../features/auth/queries'
 import { pl } from '../i18n/pl'
 import { cn } from '../lib/cn'
@@ -9,15 +9,18 @@ const links = [
   { to: '/', label: pl.nav.summary, end: true },
   { to: '/transactions', label: pl.nav.transactions, end: false },
   { to: '/portfolio', label: pl.nav.portfolio, end: false },
+  { to: '/doradca', label: pl.nav.advisor, end: false },
   { to: '/account', label: pl.nav.account, end: false },
 ]
 
 export function Layout({ name }: { name: string }) {
   const logout = useLogout()
+  // The advisor keeps the normal width but fills the viewport height.
+  const wide = useLocation().pathname.startsWith('/doradca')
   return (
-    <div className="min-h-screen text-text">
+    <div className={cn('text-text', wide ? 'flex h-screen flex-col' : 'min-h-screen')}>
       <header className="sticky top-0 z-30 border-b border-border bg-bg/70 text-text backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center gap-x-4 px-4 py-3">
+        <div className={'mx-auto flex max-w-5xl items-center gap-x-4 px-4 py-3'}>
           <span className="flex shrink-0 items-center gap-2">
             <Logo />
             <strong className="text-lg tracking-tight text-white">{pl.appName}</strong>
@@ -47,7 +50,7 @@ export function Layout({ name }: { name: string }) {
           </div>
         </div>
       </header>
-      <main className="mx-auto max-w-5xl space-y-4 px-4 py-6">
+      <main className={cn('mx-auto w-full max-w-5xl px-4 py-6', wide ? 'flex min-h-0 flex-1 flex-col' : 'space-y-4')}>
         <Outlet />
       </main>
     </div>

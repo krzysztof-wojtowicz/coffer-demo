@@ -30,6 +30,7 @@ packages = ["coffer"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+markers = ["ollama: needs a running Ollama server (skipped when unreachable)"]
 
 [tool.ruff]
 line-length = 100
@@ -114,3 +115,20 @@ type = "forbidden"
 allow_indirect_imports = true
 source_modules = ["coffer.market"]
 forbidden_modules = ["coffer.accounts.models", "coffer.transactions.models", "coffer.budget.models", "coffer.cash.models", "coffer.imports.models", "coffer.profile.models", "coffer.portfolio.models"]
+
+[[tool.importlinter.contracts]]
+name = "No module imports the advisor"
+type = "forbidden"
+source_modules = [
+    "coffer.accounts",
+    "coffer.transactions",
+    "coffer.imports",
+    "coffer.budget",
+    "coffer.cash",
+    "coffer.portfolio",
+    "coffer.profile",
+    "coffer.market",
+    "coffer.analytics",
+    "coffer.core",
+]
+forbidden_modules = ["coffer.advisor"]

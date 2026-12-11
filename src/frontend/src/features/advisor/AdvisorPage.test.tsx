@@ -1,0 +1,610 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { pl } from '../../i18n/pl'
+import { splitAtOffsets } from './AssistantMessage'
+import { AdvisorPage } from './AdvisorPage'
+import { groupChats } from './ChatSidebar'
+
+type Call = { method: string; path: string; body: unknown }
+const h = vi.hoisted(() => ({
+  routes: {} as Record<string, (call: Call) => Response | Promise<Response>>,
+  calls: [] as Call[],
+}))
+
+vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+  const url = new URL(String(input), 'http://localhost')
+  const call: Call = {
+    method: (init?.method ?? 'GET').toUpperCase(),
+    path: url.pathname,
+    body: init?.body ? JSON.parse(String(init.body)) : undefined,
+  }
+  h.calls.push(call)
+  const route = h.routes[`${call.method} ${call.path}`]
+  if (!route) return new Response('{}', { status: 404 })
+  return route(call)
+})
+
+const json = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const M8 = { name: 'qwen3:8b', thinking: true }
+const PLAIN = { name: 'plain:7b', thinking: false }
+const online = (models = [M8], default_model = models[0].name) => ({
+  available: true,
+  error: null,
+  models,
+  default_model,
+})
+
+const now = new Date().toISOString()
+const summary = (id: number, title: string, updated_at = now) => ({
+  id,
+  title,
+  model: 'qwen3:8b',
+  thinking: false,
+  created_at: updated_at,
+  updated_at,
+  running: false,
+})
+const userMsg = (id: number, seq: number, content: string) => ({
+  id,
+  seq,
+  role: 'user',
+  content,
+  thinking: null,
+  status: 'complete',
+  created_at: now,
+  tool_calls: [],
+})
+const botMsg = (id: number, seq: number, content: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  seq,
+  role: 'assistant',
+  content,
+  thinking: null,
+  status: 'complete',
+  created_at: now,
+  tool_calls: [],
+  ...extra,
+})
+const savedCall = (extra: Record<string, unknown> = {}) => ({
+  id: 1,
+  message_id: 2,
+  llm_call_id: 1,
+  call_id: 'c1',
+  name: 'spending_by_category',
+  label: 'Liczę wydatki według kategorii',
+  source: 'builtin',
+  args: { from_month: '2026-08', to_month: '2026-10' },
+  result: { total_expenses: '390.42', currency: 'PLN' },
+  status: 'ok',
+  duration_ms: 42,
+  text_offset: 0,
+  created_at: now,
+  ...extra,
+})
+const detail = (id: number, messages: unknown[], title = 'Czat') => ({
+  ...summary(id, title),
+  messages,
+})
+
+function sseBody(events: [string, unknown][]) {
+  return events.map(([e, d]) => `event: ${e}\ndata: ${JSON.stringify(d)}\n\n`).join('')
+}
+const streamResponse = (events: [string, unknown][]) =>
+  new Response(sseBody(events), { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+
+/** A stream the test feeds by hand, so intermediate states can be inspected. */
+function controlled() {
+  const enc = new TextEncoder()
+  let ctrl!: ReadableStreamDefaultController<Uint8Array>
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (ctrl = c) })
+  return {
+    response: () => new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }),
+    push: (events: [string, unknown][]) => ctrl.enqueue(enc.encode(sseBody(events))),
+    close: () => ctrl.close(),
+  }
+}
+
+function Where() {
+  return <p data-testid="where">{useLocation().pathname}</p>
+}
+
+function renderAt(path: string) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <Where />
+        <Routes>
+          <Route path="/doradca/:chatId?" element={<AdvisorPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+function setup({
+  status = online(),
+  chats = [] as unknown[],
+  chat,
+}: { status?: unknown; chats?: unknown[]; chat?: unknown } = {}) {
+  h.routes['GET /api/advisor/status'] = () => json(status)
+  h.routes['GET /api/advisor/chats'] = () => json(chats)
+  if (chat) h.routes[`GET /api/advisor/chats/${(chat as { id: number }).id}`] = () => json(chat)
+}
+
+beforeEach(() => {
+  h.routes = {}
+  h.calls = []
+  window.matchMedia = vi.fn().mockReturnValue({
+    matches: false,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }) as unknown as typeof window.matchMedia
+  Element.prototype.scrollIntoView = vi.fn()
+})
+afterEach(cleanup)
+
+const input = () => screen.findByLabelText(pl.advisor.inputLabel)
+
+describe('new chat', () => {
+  it('shows greeting, the six presets, the disclaimer and the sidebar', async () => {
+    setup({ chats: [summary(1, 'Stary czat')] })
+    renderAt('/doradca')
+    expect(await screen.findByText(pl.advisor.greeting)).toBeTruthy()
+    for (const q of [
+      'Gdzie mogę zaoszczędzić?',
+      'Podsumuj mój ostatni miesiąc',
+      'Jakie są 3 najlepsze opcje inwestycyjne dla mnie teraz?',
+      'Jak mój portfel wypada względem mojego profilu?',
+      'Na co wydaję najwięcej i jak to się zmienia?',
+      'Ile muszę odkładać, żeby uzbierać 20 000 zł w 2 lata?',
+    ])
+      expect(screen.getByRole('button', { name: q })).toBeTruthy()
+    expect(screen.getByText('Stocky może się mylić. To nie jest porada inwestycyjna.')).toBeTruthy()
+    expect(await screen.findByText('Stary czat')).toBeTruthy()
+  })
+
+  it('a preset sends itself as the first message in a new chat and streams the answer', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 7, title: 'Gdzie mogę zaoszczędzić?' }],
+        ['user_message', { id: 1 }],
+        ['text', { delta: 'Zacznij od ' }],
+        ['text', { delta: 'subskrypcji.' }],
+        ['done', { message_id: 2, status: 'complete', usage: { prompt_tokens: 1, completion_tokens: 1 } }],
+      ])
+    h.routes['GET /api/advisor/chats/7'] = () =>
+      json(
+        detail(7, [
+          userMsg(1, 1, 'Gdzie mogę zaoszczędzić?'),
+          botMsg(2, 2, 'Zacznij od subskrypcji.'),
+        ]),
+      )
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Gdzie mogę zaoszczędzić?' }))
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/doradca/7'))
+    const post = h.calls.find((c) => c.method === 'POST' && c.path === '/api/advisor/messages')!
+    expect(post.body).toMatchObject({ chat_id: null, content: 'Gdzie mogę zaoszczędzić?' })
+    expect(await screen.findByText('Zacznij od subskrypcji.')).toBeTruthy()
+  })
+
+  it('opens with an empty input and typed text is sent with Enter, not with Shift+Enter', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 3, title: 'x' }],
+        ['done', { message_id: 2, status: 'complete', usage: {} }],
+      ])
+    h.routes['GET /api/advisor/chats/3'] = () => json(detail(3, [userMsg(1, 1, 'cześć'), botMsg(2, 2, 'hej')]))
+    renderAt('/doradca')
+    const box = await input()
+    await userEvent.type(box, 'pierwsza{Shift>}{Enter}{/Shift}druga')
+    expect((box as HTMLTextAreaElement).value).toBe('pierwsza\ndruga')
+    expect(h.calls.some((c) => c.method === 'POST')).toBe(false)
+    await userEvent.type(box, '{Enter}')
+    await waitFor(() => expect(h.calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(h.calls.find((c) => c.method === 'POST')!.body).toMatchObject({ content: 'pierwsza\ndruga' })
+  })
+})
+
+describe('saved chat', () => {
+  it('shows the Stocky avatar and name on assistant messages, and no presets', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'Cześć'), botMsg(2, 2, 'Witaj!')]) })
+    renderAt('/doradca/5')
+    expect(await screen.findByText('Witaj!')).toBeTruthy()
+    const msg = screen.getByTestId('assistant-message')
+    expect(within(msg).getByText('Stocky')).toBeTruthy()
+    expect(within(msg).getByTestId('stocky-avatar')).toBeTruthy()
+    expect(screen.getByText(pl.advisor.disclaimer)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Gdzie mogę zaoszczędzić?' })).toBeNull()
+    expect(screen.getByTestId('stocky-avatar').getAttribute('data-animated')).toBe('false')
+  })
+
+  it('renders Markdown but never raw HTML', async () => {
+    setup({
+      chat: detail(5, [
+        userMsg(1, 1, 'x'),
+        botMsg(2, 2, 'To jest **ważne**\n\n<script>window.__pwned = 1</script><img src=x onerror="alert(1)">'),
+      ]),
+    })
+    const { container } = renderAt('/doradca/5')
+    const strong = await screen.findByText('ważne')
+    expect(strong.tagName).toBe('STRONG')
+    expect(container.querySelector('script')).toBeNull()
+    expect(container.querySelector('img')).toBeNull()
+  })
+
+  it('labels a stopped answer "Zatrzymano" and keeps the partial text', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Częściowa odpowiedź', { status: 'stopped' })]) })
+    renderAt('/doradca/5')
+    expect(await screen.findByText('Częściowa odpowiedź')).toBeTruthy()
+    expect(screen.getByText('Zatrzymano')).toBeTruthy()
+  })
+
+  it('shows the error text under a failed answer and keeps both messages', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'pytanie'), botMsg(2, 2, 'Zaczynam', { status: 'failed' })]) })
+    renderAt('/doradca/5')
+    expect(await screen.findByText('pytanie')).toBeTruthy()
+    expect(screen.getByText('Zaczynam')).toBeTruthy()
+    expect(screen.getByText('Stocky nie mógł dokończyć odpowiedzi. Spróbuj ponownie.')).toBeTruthy()
+  })
+
+  it('shows tool-call rows in place and expands arguments and result', async () => {
+    setup({
+      chat: detail(5, [
+        userMsg(1, 1, 'Ile wydałem?'),
+        botMsg(2, 2, 'Sprawdzam. Wydałeś 390,42 zł.', { tool_calls: [savedCall({ text_offset: 11 })] }),
+      ]),
+    })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('tool-call')
+    expect(within(row).getByText('Liczę wydatki według kategorii')).toBeTruthy()
+    expect(row.textContent).toContain('2026-08')
+    expect(row.textContent).toContain('42 ms')
+    expect(row.getAttribute('data-status')).toBe('ok')
+    // the row sits between the two parts of the text
+    const text = screen.getByTestId('assistant-message').textContent!
+    expect(text.indexOf('Sprawdzam.')).toBeLessThan(text.indexOf('Liczę wydatki'))
+    expect(text.indexOf('Liczę wydatki')).toBeLessThan(text.indexOf('Wydałeś'))
+    expect(within(row).queryByText(pl.advisor.result)).toBeNull()
+    await userEvent.click(within(row).getByRole('button'))
+    expect(within(row).getByText(pl.advisor.args)).toBeTruthy()
+    expect(within(row).getByText(pl.advisor.result)).toBeTruthy()
+    expect(row.textContent).toContain('"total_expenses": "390.42"')
+    await userEvent.click(within(row).getByRole('button'))
+    expect(within(row).queryByText(pl.advisor.result)).toBeNull()
+  })
+
+  it('shows a failed tool call as failed', async () => {
+    setup({
+      chat: detail(5, [
+        userMsg(1, 1, 'x'),
+        botMsg(2, 2, 'ok', {
+          tool_calls: [savedCall({ status: 'error', result: { error: 'Nieprawidłowy miesiąc' } })],
+        }),
+      ]),
+    })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('tool-call')
+    expect(row.getAttribute('data-status')).toBe('error')
+    expect(within(row).getByRole('img', { name: pl.advisor.toolError })).toBeTruthy()
+  })
+
+  it('thinking block is collapsed and expands to the stored reasoning', async () => {
+    setup({
+      chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Odpowiedź', { thinking: 'Rozważam opcje' })]),
+    })
+    const { container } = renderAt('/doradca/5')
+    expect(await screen.findByText('Stocky się zastanawia…')).toBeTruthy()
+    const details = container.querySelector('details')!
+    expect(details.open).toBe(false)
+    await userEvent.click(screen.getByText('Stocky się zastanawia…'))
+    expect(details.open).toBe(true)
+    expect(screen.getByText('Rozważam opcje')).toBeTruthy()
+  })
+
+  it('shows no reasoning block when the message has no thinking', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Odpowiedź')]) })
+    renderAt('/doradca/5')
+    await screen.findByText('Odpowiedź')
+    expect(screen.queryByText('Stocky się zastanawia…')).toBeNull()
+  })
+
+  it('links to the advanced view from the chat header and the sidebar entry', async () => {
+    setup({ chats: [summary(5, 'Czat')], chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'y')]) })
+    renderAt('/doradca/5')
+    await screen.findByText('y')
+    const links = screen.getAllByRole('link').filter((l) => l.getAttribute('href') === '/doradca/5/zaawansowane')
+    expect(links.length).toBe(2)
+  })
+})
+
+describe('streaming', () => {
+  it('animates the avatar while the answer is written and a tool runs, then stops', async () => {
+    setup()
+    const s = controlled()
+    h.routes['POST /api/advisor/messages'] = () => s.response()
+    h.routes['GET /api/advisor/chats/9'] = () =>
+      json(detail(9, [userMsg(1, 1, 'Pytanie'), botMsg(2, 2, 'Koniec.', { tool_calls: [savedCall()] })]))
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'Pytanie{Enter}')
+    s.push([
+      ['chat', { chat_id: 9, title: 'Pytanie' }],
+      ['user_message', { id: 1 }],
+      ['text', { delta: 'Sprawdzam. ' }],
+    ])
+    expect(await screen.findByText('Sprawdzam.')).toBeTruthy()
+    const avatar = within(screen.getByTestId('assistant-message')).getByTestId('stocky-avatar')
+    expect(avatar.getAttribute('data-animated')).toBe('true')
+
+    s.push([['tool_call', { call_id: 'c1', name: 'spending_by_category', label: 'Liczę wydatki według kategorii', args: { from_month: '2026-08' }, source: 'builtin' }]])
+    const row = await screen.findByTestId('tool-call')
+    expect(row.getAttribute('data-status')).toBe('running')
+    expect(row.textContent).toContain('Liczę wydatki według kategorii')
+    expect(within(row).getByRole('status')).toBeTruthy() // spinner
+    expect(screen.getByTestId('assistant-message').textContent!.indexOf('Sprawdzam.')).toBeLessThan(
+      screen.getByTestId('assistant-message').textContent!.indexOf('Liczę wydatki'),
+    )
+
+    s.push([['tool_result', { call_id: 'c1', status: 'ok', duration_ms: 12, result: { total_expenses: '1.00' } }]])
+    await waitFor(() => expect(screen.getByTestId('tool-call').getAttribute('data-status')).toBe('ok'))
+    expect(screen.getByTestId('tool-call').textContent).toContain('12 ms')
+
+    s.push([['done', { message_id: 2, status: 'complete', usage: {} }]])
+    s.close()
+    await screen.findByText('Koniec.')
+    await waitFor(() =>
+      expect(screen.getByTestId('assistant-message').querySelector('[data-animated="true"]')).toBeNull(),
+    )
+  })
+
+  it('disables the input while answering, offers "Zatrzymaj" and posts the stop request', async () => {
+    setup()
+    const s = controlled()
+    h.routes['POST /api/advisor/messages'] = () => s.response()
+    h.routes['POST /api/advisor/chats/4/stop'] = () => new Response(null, { status: 204 })
+    h.routes['GET /api/advisor/chats/4'] = () =>
+      json(detail(4, [userMsg(1, 1, 'długo'), botMsg(2, 2, 'Pół', { status: 'stopped' })]))
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'długo{Enter}')
+    s.push([['chat', { chat_id: 4, title: 'długo' }], ['text', { delta: 'Pół' }]])
+    await screen.findByText('Pół')
+    expect((await input()) as HTMLTextAreaElement).toHaveProperty('disabled', true)
+    await userEvent.click(screen.getByRole('button', { name: pl.advisor.stop }))
+    await waitFor(() =>
+      expect(h.calls.some((c) => c.method === 'POST' && c.path === '/api/advisor/chats/4/stop')).toBe(true),
+    )
+    s.push([['done', { message_id: 2, status: 'stopped', usage: {} }]])
+    s.close()
+    expect(await screen.findByText('Zatrzymano')).toBeTruthy()
+    await waitFor(() => expect((screen.getByLabelText(pl.advisor.inputLabel) as HTMLTextAreaElement).disabled).toBe(false))
+  })
+
+  it('shows the Polish server error when sending is refused (409)', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      json({ detail: 'Stocky wciąż odpowiada. Poczekaj albo zatrzymaj odpowiedź.' }, 409)
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'hej{Enter}')
+    expect(await screen.findByText('Stocky wciąż odpowiada. Poczekaj albo zatrzymaj odpowiedź.')).toBeTruthy()
+  })
+
+  it('shows the error under a failed live answer and keeps the partial text', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 6, title: 'x' }],
+        ['text', { delta: 'Zaczynam' }],
+        ['error', { message: 'Stocky nie mógł dokończyć odpowiedzi. Spróbuj ponownie.' }],
+      ])
+    h.routes['GET /api/advisor/chats/6'] = () =>
+      json(detail(6, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Zaczynam', { status: 'failed' })]))
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'x{Enter}')
+    expect(await screen.findByText('Zaczynam')).toBeTruthy()
+    expect(await screen.findByText('Stocky nie mógł dokończyć odpowiedzi. Spróbuj ponownie.')).toBeTruthy()
+  })
+
+  it('sends the chosen model and thinking flag with the first message', async () => {
+    setup({ status: online([M8, { name: 'qwen3.5:9b', thinking: true }]) })
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 8, title: 'x' }],
+        ['done', { message_id: 2, status: 'complete', usage: {} }],
+      ])
+    h.routes['GET /api/advisor/chats/8'] = () => json(detail(8, [userMsg(1, 1, 'x'), botMsg(2, 2, 'y')]))
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('combobox', { name: pl.advisor.model }))
+    await userEvent.click(await screen.findByRole('option', { name: 'qwen3.5:9b' }))
+    await userEvent.click(screen.getByLabelText(pl.advisor.thinkingToggle))
+    await userEvent.type(await input(), 'x{Enter}')
+    await waitFor(() => expect(h.calls.some((c) => c.method === 'POST')).toBe(true))
+    expect(h.calls.find((c) => c.method === 'POST')!.body).toMatchObject({
+      model: 'qwen3.5:9b',
+      thinking: true,
+    })
+  })
+})
+
+describe('model picker and thinking toggle', () => {
+  it('shows the thinking toggle, off by default, for a thinking model', async () => {
+    setup({ status: online([M8]) })
+    renderAt('/doradca')
+    const toggle = (await screen.findByLabelText(pl.advisor.thinkingToggle)) as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+  })
+
+  it('hides the thinking toggle for a model without thinking support', async () => {
+    setup({ status: online([PLAIN]) })
+    renderAt('/doradca')
+    await screen.findByRole('combobox', { name: pl.advisor.model })
+    expect(screen.queryByLabelText(pl.advisor.thinkingToggle)).toBeNull()
+  })
+
+  it('offers exactly the models the API lists (tool-capable ones)', async () => {
+    setup({ status: online([M8, { name: 'qwen3.5:9b', thinking: true }]) })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('combobox', { name: pl.advisor.model }))
+    const options = await screen.findAllByRole('option')
+    expect(options.map((o) => o.textContent?.replace('✓', ''))).toEqual(['qwen3:8b', 'qwen3.5:9b'])
+  })
+
+  it('a saved chat PATCHes the model when it is changed', async () => {
+    setup({
+      status: online([M8, { name: 'qwen3.5:9b', thinking: true }]),
+      chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'y')]),
+    })
+    h.routes['PATCH /api/advisor/chats/5'] = () => json(summary(5, 'Czat'))
+    renderAt('/doradca/5')
+    await userEvent.click(await screen.findByRole('combobox', { name: pl.advisor.model }))
+    await userEvent.click(await screen.findByRole('option', { name: 'qwen3.5:9b' }))
+    await waitFor(() => expect(h.calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(h.calls.find((c) => c.method === 'PATCH')!.body).toMatchObject({ model: 'qwen3.5:9b' })
+  })
+})
+
+describe('offline', () => {
+  it('shows the offline message, disables sending, and keeps saved chats openable', async () => {
+    setup({
+      status: {
+        available: false,
+        error: 'Stocky jest offline. Uruchom Ollamę (`ollama serve`) i odśwież stronę.',
+        models: [],
+        default_model: null,
+      },
+      chats: [summary(1, 'Zapisany czat')],
+    })
+    renderAt('/doradca')
+    expect(await screen.findByText(/Stocky jest offline\./)).toBeTruthy()
+    expect(((await input()) as HTMLTextAreaElement).disabled).toBe(true)
+    expect(screen.getByRole('button', { name: pl.advisor.send })).toHaveProperty('disabled', true)
+    for (const b of screen.getAllByRole('button').filter((b) => pl.advisor.presets.includes(b.textContent ?? '')))
+      expect((b as HTMLButtonElement).disabled).toBe(true)
+    const link = await screen.findByRole('link', { name: 'Zapisany czat' })
+    expect(link.getAttribute('href')).toBe('/doradca/1')
+  })
+
+  it('a saved chat stays readable while offline', async () => {
+    setup({
+      status: { available: false, error: pl.advisor.offline, models: [], default_model: null },
+      chat: detail(5, [userMsg(1, 1, 'stare pytanie'), botMsg(2, 2, 'stara odpowiedź')]),
+    })
+    renderAt('/doradca/5')
+    expect(await screen.findByText('stara odpowiedź')).toBeTruthy()
+    expect(screen.getByText(/Stocky jest offline\./)).toBeTruthy()
+  })
+
+  it('shows the no-tool-model message and disables sending', async () => {
+    setup({
+      status: {
+        available: false,
+        error: 'Brak modelu obsługującego narzędzia. Zainstaluj np. `ollama pull qwen3:8b`.',
+        models: [],
+        default_model: null,
+      },
+    })
+    renderAt('/doradca')
+    expect(await screen.findByText(/Brak modelu obsługującego narzędzia\./)).toBeTruthy()
+    expect(((await input()) as HTMLTextAreaElement).disabled).toBe(true)
+  })
+})
+
+describe('not found', () => {
+  it('another user\'s or missing chat shows "Nie znaleziono czatu." with a link to a new chat', async () => {
+    setup()
+    h.routes['GET /api/advisor/chats/99'] = () => json({ detail: 'Nie znaleziono czatu.' }, 404)
+    renderAt('/doradca/99')
+    expect(await screen.findByText('Nie znaleziono czatu.')).toBeTruthy()
+    const links = screen.getAllByRole('link', { name: 'Nowy czat' })
+    expect(links.every((l) => l.getAttribute('href') === '/doradca')).toBe(true)
+    expect(screen.queryByLabelText(pl.advisor.inputLabel)).toBeNull()
+  })
+})
+
+describe('sidebar', () => {
+  it('groups chats as Dzisiaj, Wczoraj, Ostatnie 7 dni and Starsze', () => {
+    const now = new Date(2026, 10, 30, 12, 0, 0)
+    const at = (daysAgo: number) => new Date(2026, 10, 30 - daysAgo, 9, 0, 0).toISOString()
+    const groups = groupChats(
+      [summary(1, 'a', at(0)), summary(2, 'b', at(1)), summary(3, 'c', at(4)), summary(4, 'd', at(6)), summary(5, 'e', at(7)), summary(6, 'f', at(40))],
+      now,
+    )
+    expect(groups.map((g) => [g.label, g.chats.map((c) => c.id)])).toEqual([
+      ['Dzisiaj', [1]],
+      ['Wczoraj', [2]],
+      ['Ostatnie 7 dni', [3, 4]],
+      ['Starsze', [5, 6]],
+    ])
+  })
+
+  it('lists the new chat under "Dzisiaj" at the top', async () => {
+    setup({ chats: [summary(2, 'Nowszy'), summary(1, 'Starszy')] })
+    renderAt('/doradca')
+    expect(await screen.findByText('Dzisiaj')).toBeTruthy()
+    const titles = screen.getAllByRole('link').map((l) => l.textContent).filter((t) => t === 'Nowszy' || t === 'Starszy')
+    expect(titles).toEqual(['Nowszy', 'Starszy'])
+  })
+
+  it('renames a chat from its menu', async () => {
+    setup({ chats: [summary(1, 'Stara nazwa')] })
+    h.routes['PATCH /api/advisor/chats/1'] = () => json(summary(1, 'Wakacje 2027'))
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: /Więcej: Stara nazwa/ }))
+    await userEvent.click(screen.getByRole('menuitem', { name: pl.advisor.rename }))
+    const field = screen.getByLabelText(pl.advisor.renameLabel)
+    await userEvent.clear(field)
+    await userEvent.type(field, 'Wakacje 2027')
+    await userEvent.click(screen.getByRole('button', { name: pl.advisor.save }))
+    await waitFor(() => expect(h.calls.some((c) => c.method === 'PATCH')).toBe(true))
+    expect(h.calls.find((c) => c.method === 'PATCH')!.body).toEqual({ title: 'Wakacje 2027' })
+  })
+
+  it('deletes a chat only after confirmation', async () => {
+    setup({ chats: [summary(1, 'Do usunięcia')] })
+    h.routes['DELETE /api/advisor/chats/1'] = () => new Response(null, { status: 204 })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: /Więcej: Do usunięcia/ }))
+    await userEvent.click(screen.getByRole('menuitem', { name: pl.common.delete }))
+    expect(h.calls.some((c) => c.method === 'DELETE')).toBe(false)
+    expect(await screen.findByText(pl.advisor.deleteMessage)).toBeTruthy()
+    const dialog = screen.getByRole('dialog')
+    await userEvent.click(within(dialog).getByRole('button', { name: pl.common.delete }))
+    await waitFor(() => expect(h.calls.some((c) => c.method === 'DELETE' && c.path === '/api/advisor/chats/1')).toBe(true))
+  })
+
+  it('cancelling the confirmation deletes nothing', async () => {
+    setup({ chats: [summary(1, 'Zostaje')] })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: /Więcej: Zostaje/ }))
+    await userEvent.click(screen.getByRole('menuitem', { name: pl.common.delete }))
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: pl.common.cancel }))
+    expect(h.calls.some((c) => c.method === 'DELETE')).toBe(false)
+  })
+})
+
+describe('splitAtOffsets', () => {
+  const call = (id: string, text_offset: number) =>
+    ({ call_id: id, name: 'n', label: 'L', source: 'builtin', args: {}, status: 'ok', text_offset }) as never
+
+  it('puts a tool row where the call happened', () => {
+    const parts = splitAtOffsets('abcdef', [call('x', 3)])
+    expect(parts.map((p) => (p.kind === 'text' ? p.text : `[${p.call.call_id}]`))).toEqual(['abc', '[x]', 'def'])
+  })
+
+  it('handles calls at the start, the end, several at one offset, and unsorted input', () => {
+    const parts = splitAtOffsets('abc', [call('b', 3), call('a', 0), call('c', 3)])
+    expect(parts.map((p) => (p.kind === 'text' ? p.text : `[${p.call.call_id}]`))).toEqual(['[a]', 'abc', '[b]', '[c]'])
+  })
+
+  it('clamps an offset beyond the text and keeps text without calls whole', () => {
+    expect(splitAtOffsets('ab', [call('x', 99)]).map((p) => p.kind)).toEqual(['text', 'tool'])
+    expect(splitAtOffsets('ab', [])).toEqual([{ kind: 'text', text: 'ab' }])
+    expect(splitAtOffsets('', [])).toEqual([])
+  })
+})

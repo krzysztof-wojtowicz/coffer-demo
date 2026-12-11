@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -6,11 +7,13 @@ from fastapi.exceptions import RequestValidationError
 
 from coffer.accounts.api import redacted_validation_handler
 from coffer.accounts.api import router as accounts_router
+from coffer.advisor.api import router as advisor_router
+from coffer.advisor.runs import recover
 from coffer.budget.api import router as budget_router
 from coffer.cash.api import router as cash_router
 from coffer.core.body_limit import BodySizeLimitMiddleware
 from coffer.core.config import Settings, get_settings
-from coffer.core.db import SessionLocal
+from coffer.core.db import SessionLocal, get_session_factory
 from coffer.core.origin import install_origin_policy
 from coffer.imports.api import router as imports_router
 from coffer.market.scheduler import start_price_scheduler
@@ -26,6 +29,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        override = _app.dependency_overrides.get(get_session_factory, get_session_factory)
+        try:
+            recover(override())
+        except Exception:  # e.g. migrations not applied yet: do not block startup
+            logging.getLogger(__name__).warning("advisor recovery skipped", exc_info=True)
         scheduler = (
             start_price_scheduler(
                 SessionLocal,
@@ -55,6 +63,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(imports_router)
     app.include_router(profile_router)
     app.include_router(portfolio_router)
+    app.include_router(advisor_router)
 
     @app.get("/api/health")
     def health() -> dict[str, str]:

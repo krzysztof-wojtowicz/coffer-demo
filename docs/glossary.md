@@ -28,3 +28,7 @@ One term, one meaning. Polish UI names are in parentheses.
 | **Net worth** (majątek) | Cash on accounts plus portfolio value. Cash = opening balance (amount and date set by the user) plus transactions from that date on (inclusive) up to today, or from zero without an opening balance. `portfolio_complete` says whether every holding has a current price. |
 | **Forecast** | An estimate of the month-end balance from transactions so far (F18, not done). |
 | **Price job** | Refreshing quotes and FX rates into `market_quotes`: `make prices`, or an optional in-API thread (`COFFER_PRICE_REFRESH_MINUTES`, off by default). |
+| **Stocky** | The app's cockatoo mascot and the name of the AI assistant. |
+| **Advisor** (Doradca) | The module and navbar tab (`/doradca`) with the chat with Stocky, run on a local LLM (Ollama). Read-only: it never changes user data. |
+| **Tool call** | A request from the model to run one read-only function (month summary, transaction search, calculator…). Shown in the chat as a collapsible row with arguments, status, duration and result. |
+| **Snapshot** | The compact summary of the user's data (profile, last full month, net worth, top positions) that starts every conversation, so Stocky can answer simple questions without tools. |

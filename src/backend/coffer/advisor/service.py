@@ -1,0 +1,444 @@
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from sqlalchemy import delete, func, select, update
+from sqlalchemy.orm import Session, sessionmaker
+
+from coffer.advisor import loop, runs
+from coffer.advisor.llm import LLM, LLMUnavailable, ModelInfo
+from coffer.advisor.models import Chat, LlmCall, Message, ToolCall
+from coffer.advisor.prompt import PROMPT_VERSION, build_messages, system_prompt
+from coffer.advisor.schemas import (
+    AdvancedOut,
+    ChatDetailOut,
+    ChatOut,
+    ChatPatch,
+    LlmCallOut,
+    MessageOut,
+    ModelOut,
+    SendIn,
+    StatusOut,
+    ToolCallOut,
+    UsageOut,
+)
+from coffer.advisor.snapshot import build as build_snapshot
+from coffer.advisor.tools import REGISTRY, ToolContext
+from coffer.analytics.usage import LlmCallUsage, ToolCallUsage, chat_usage
+from coffer.core.clock import today
+from coffer.core.config import get_settings
+from coffer.core.db import get_owned
+
+NOT_FOUND = "Nie znaleziono czatu."
+BUSY = "Stocky wciąż odpowiada. Poczekaj albo zatrzymaj odpowiedź."
+OFFLINE = "Stocky jest offline. Uruchom Ollamę (`ollama serve`) i odśwież stronę."
+NO_MODEL = "Brak modelu obsługującego narzędzia. Zainstaluj np. `ollama pull qwen3:8b`."
+FAILED = "Stocky nie mógł dokończyć odpowiedzi. Spróbuj ponownie."
+UNKNOWN_MODEL = "Wybrany model jest niedostępny"
+TITLE_LENGTH = 60
+
+
+class AdvisorError(Exception):
+    """A request refused before streaming; the router turns it into an HTTP error."""
+
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.message = message
+
+
+def title_from(text: str) -> str:
+    title = " ".join(text.split())
+    return title if len(title) <= TITLE_LENGTH else title[:TITLE_LENGTH] + "…"
+
+
+def _models(llm: LLM) -> list[ModelInfo]:
+    try:
+        models = llm.models()
+    except LLMUnavailable as exc:
+        raise AdvisorError(503, OFFLINE) from exc
+    if not models:
+        raise AdvisorError(503, NO_MODEL)
+    return models
+
+
+def _default_model(models: list[ModelInfo]) -> ModelInfo:
+    wanted = get_settings().ollama_model
+    return next((m for m in models if m.name == wanted), models[0])
+
+
+def status(llm: LLM) -> StatusOut:
+    try:
+        models = _models(llm)
+    except AdvisorError as exc:
+        return StatusOut(available=False, error=exc.message, models=[], default_model=None)
+    return StatusOut(
+        available=True,
+        error=None,
+        models=[ModelOut(name=m.name, thinking=m.thinking) for m in models],
+        default_model=_default_model(models).name,
+    )
+
+
+# ---- chats ----
+
+
+def list_chats(db: Session, user_id: int) -> list[ChatOut]:
+    rows = db.scalars(
+        select(Chat).where(Chat.user_id == user_id).order_by(Chat.updated_at.desc(), Chat.id.desc())
+    )
+    return [_chat_out(c) for c in rows]
+
+
+def _chat_out(chat: Chat) -> ChatOut:
+    out = ChatOut.model_validate(chat)
+    out.running = runs.is_running(chat.user_id, chat.id)
+    return out
+
+
+def _tool_call_out(row: ToolCall) -> ToolCallOut:
+    tool = REGISTRY.get(row.name)
+    return ToolCallOut(
+        id=row.id,
+        message_id=row.message_id,
+        llm_call_id=row.llm_call_id,
+        call_id=row.call_id,
+        name=row.name,
+        label=tool.label_pl if tool else row.name,
+        source=row.source,
+        args=row.args,
+        result=row.result,
+        status=row.status,
+        duration_ms=row.duration_ms,
+        text_offset=row.text_offset,
+        created_at=row.created_at,
+    )
+
+
+def _tool_calls(db: Session, chat_id: int) -> list[ToolCall]:
+    return list(
+        db.scalars(select(ToolCall).where(ToolCall.chat_id == chat_id).order_by(ToolCall.id))
+    )
+
+
+def owns(db: Session, user_id: int, chat_id: int) -> bool:
+    return get_owned(db, Chat, user_id, chat_id) is not None
+
+
+def get_chat(db: Session, user_id: int, chat_id: int) -> ChatDetailOut | None:
+    chat = get_owned(db, Chat, user_id, chat_id)
+    if chat is None:
+        return None
+    by_message: dict[int, list[ToolCallOut]] = {}
+    for row in _tool_calls(db, chat_id):
+        by_message.setdefault(row.message_id, []).append(_tool_call_out(row))
+    messages = db.scalars(select(Message).where(Message.chat_id == chat_id).order_by(Message.seq))
+    return ChatDetailOut(
+        **_chat_out(chat).model_dump(),
+        messages=[
+            MessageOut.model_validate(m).model_copy(update={"tool_calls": by_message.get(m.id, [])})
+            for m in messages
+        ],
+    )
+
+
+def patch_chat(db: Session, user_id: int, chat_id: int, data: ChatPatch) -> ChatOut | None:
+    chat = get_owned(db, Chat, user_id, chat_id)
+    if chat is None:
+        return None
+    if data.title is not None:
+        chat.title = data.title
+    if data.model is not None:
+        chat.model = data.model
+    if data.thinking is not None:
+        chat.thinking = data.thinking
+    db.commit()
+    db.refresh(chat)
+    return _chat_out(chat)
+
+
+def delete_chat(db: Session, user_id: int, chat_id: int) -> bool:
+    chat = get_owned(db, Chat, user_id, chat_id)
+    if chat is None:
+        return False
+    db.execute(delete(Chat).where(Chat.id == chat_id))
+    db.commit()
+    return True
+
+
+def advanced(db: Session, user_id: int, chat_id: int) -> AdvancedOut | None:
+    if get_owned(db, Chat, user_id, chat_id) is None:
+        return None
+    calls = list(db.scalars(select(LlmCall).where(LlmCall.chat_id == chat_id).order_by(LlmCall.id)))
+    tools = _tool_calls(db, chat_id)
+    usage = chat_usage(
+        [
+            LlmCallUsage(
+                c.model, c.prompt_tokens, c.completion_tokens, c.total_ms, c.load_ms, c.eval_ms
+            )
+            for c in calls
+        ],
+        [ToolCallUsage(t.name, t.source, t.status) for t in tools],
+    )
+    return AdvancedOut(
+        usage=UsageOut(**asdict(usage)),
+        llm_calls=[LlmCallOut.model_validate(c) for c in calls],
+        tool_calls=[_tool_call_out(t) for t in tools],
+    )
+
+
+# ---- sending ----
+
+
+@dataclass(frozen=True)
+class SendPlan:
+    model: str
+    think: bool | None  # what to ask the model; None when it has no thinking switch
+    handle: runs.RunHandle  # the claimed run; the caller must release it with `runs.finish`
+
+
+def check_send(db: Session, user_id: int, body: SendIn, llm: LLM) -> SendPlan:
+    """Every refusal that must happen before the stream starts (404, 409, 503, 422)."""
+    chat = None
+    if body.chat_id is not None:
+        chat = get_owned(db, Chat, user_id, body.chat_id)
+        if chat is None:
+            raise AdvisorError(404, NOT_FOUND)
+    models = _models(llm)
+    by_name = {m.name: m for m in models}
+    wanted = body.model or (chat.model if chat else None)
+    if body.model and body.model not in by_name:
+        raise AdvisorError(422, UNKNOWN_MODEL)
+    info = by_name.get(wanted) if wanted else None
+    info = info or _default_model(models)
+    thinking = body.thinking if body.thinking is not None else bool(chat and chat.thinking)
+    handle = runs.start(user_id)
+    if handle is None:
+        raise AdvisorError(409, BUSY)
+    return SendPlan(info.name, thinking if info.thinking else None, handle)
+
+
+def check_model(llm: LLM, model: str) -> None:
+    if model not in {m.name for m in _models(llm)}:
+        raise AdvisorError(422, UNKNOWN_MODEL)
+
+
+def clean(value: Any) -> Any:
+    """Drops NUL characters, which PostgreSQL text and JSONB reject."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {clean(k): clean(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clean(v) for v in value]
+    return value
+
+
+def _history(db: Session, chat_id: int) -> list[tuple[str, str]]:
+    rows = db.execute(
+        select(Message.role, Message.content)
+        .where(Message.chat_id == chat_id, Message.content != "")
+        .order_by(Message.seq)
+    )
+    return [(role, content) for role, content in rows]
+
+
+def stream(
+    factory: sessionmaker[Session], llm: LLM, user_id: int, body: SendIn, plan: SendPlan
+) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Runs one answer and yields (event, data) pairs for the SSE stream.
+
+    Opens short DB sessions only, never one that spans an LLM call (design D8). Whatever
+    happens (stop, disconnect, failure) the assistant message ends up saved.
+    """
+    handle = plan.handle
+    settings = get_settings()
+    ctx = ToolContext(user_id, today(), factory)
+    state = {"assistant_id": 0, "chat_id": 0, "status": "stopped", "done": False}
+    text, thinking = "", ""
+    offsets: dict[str, int] = {}
+    llm_call_id = 0
+    tokens = [0, 0]
+
+    def finalize() -> None:
+        if state["done"] or not state["assistant_id"]:
+            return
+        state["done"] = True
+        with factory() as db:
+            message = db.get(Message, state["assistant_id"])
+            if message is not None:
+                message.content, message.thinking = clean(text), clean(thinking) or None
+                message.status = state["status"]
+            db.execute(
+                update(Chat).where(Chat.id == state["chat_id"]).values(updated_at=func.now())
+            )
+            db.commit()
+
+    events = None
+    try:
+        with factory() as db:
+            chat = get_owned(db, Chat, user_id, body.chat_id) if body.chat_id else None
+            if chat is None:
+                chat = Chat(
+                    user_id=user_id,
+                    title=title_from(body.content),
+                    model=plan.model,
+                    thinking=False,
+                )
+                db.add(chat)
+            chat.model = plan.model
+            if body.thinking is not None:
+                chat.thinking = body.thinking
+            db.flush()
+            seq = db.scalar(select(func.max(Message.seq)).where(Message.chat_id == chat.id)) or 0
+            history = _history(db, chat.id)
+            user_msg = Message(
+                user_id=user_id, chat_id=chat.id, seq=seq + 1, role="user", content=body.content
+            )
+            assistant = Message(
+                user_id=user_id, chat_id=chat.id, seq=seq + 2, role="assistant", status="streaming"
+            )
+            db.add_all([user_msg, assistant])
+            db.commit()
+            state["assistant_id"], state["chat_id"] = assistant.id, chat.id
+            title, user_msg_id = chat.title, user_msg.id
+        handle.chat_id = state["chat_id"]
+        yield "chat", {"chat_id": state["chat_id"], "title": title}
+        yield "user_message", {"id": user_msg_id}
+
+        with factory() as db:
+            snapshot = build_snapshot(db, user_id, ctx.today)
+        schemas = [t.schema() for t in REGISTRY.values()]
+        messages = build_messages(
+            system_prompt(snapshot), history, body.content, schemas, settings.ollama_num_ctx
+        )
+        events = loop.run(
+            ctx,
+            llm,
+            REGISTRY,
+            messages,
+            model=plan.model,
+            think=plan.think,
+            num_ctx=settings.ollama_num_ctx,
+            max_rounds=settings.advisor_max_tool_rounds,
+            cancel=handle.cancel,
+        )
+        for event in events:
+            match event:
+                case loop.ThinkingDelta():
+                    thinking += event.delta
+                    yield "thinking", {"delta": event.delta}
+                case loop.TextDelta():
+                    text += event.delta
+                    yield "text", {"delta": event.delta}
+                case loop.ToolStarted():
+                    offsets[event.call_id] = len(text)
+                    yield (
+                        "tool_call",
+                        {
+                            "call_id": event.call_id,
+                            "name": event.name,
+                            "label": event.label,
+                            "args": event.args,
+                            "source": event.source,
+                        },
+                    )
+                case loop.LlmCallEnded():
+                    llm_call_id = _save_llm_call(factory, user_id, state, plan.model, event)
+                    tokens[0] += event.stats.prompt_tokens
+                    tokens[1] += event.stats.completion_tokens
+                case loop.ToolFinished():
+                    _save_tool_call(
+                        factory, user_id, state, llm_call_id, offsets[event.call_id], event
+                    )
+                    yield (
+                        "tool_result",
+                        {
+                            "call_id": event.call_id,
+                            "status": event.status,
+                            "duration_ms": event.duration_ms,
+                            "result": event.result,
+                        },
+                    )
+                case loop.Finished():
+                    state["status"] = event.status
+                    if event.status == "failed":
+                        yield "error", {"message": FAILED}
+    except GeneratorExit:  # the client went away
+        raise
+    except Exception:
+        state["status"] = "failed"
+        finalize()
+        yield "error", {"message": FAILED}
+    else:
+        finalize()
+        yield (
+            "done",
+            {
+                "message_id": state["assistant_id"],
+                "status": state["status"],
+                "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]},
+            },
+        )
+    finally:
+        if events is not None:
+            events.close()
+        finalize()
+        runs.finish(user_id, handle)
+
+
+def _save_llm_call(
+    factory: sessionmaker[Session],
+    user_id: int,
+    state: dict[str, Any],
+    model: str,
+    e: loop.LlmCallEnded,
+) -> int:
+    with factory() as db:
+        row = LlmCall(
+            user_id=user_id,
+            chat_id=state["chat_id"],
+            message_id=state["assistant_id"],
+            seq=e.seq,
+            model=model,
+            prompt_version=PROMPT_VERSION,
+            request=clean(e.request),
+            response=clean(e.response),
+            prompt_tokens=e.stats.prompt_tokens,
+            completion_tokens=e.stats.completion_tokens,
+            total_ms=e.stats.total_ms,
+            load_ms=e.stats.load_ms,
+            eval_ms=e.stats.eval_ms,
+            status=e.status,
+        )
+        db.add(row)
+        db.commit()
+        return row.id
+
+
+def _save_tool_call(
+    factory: sessionmaker[Session],
+    user_id: int,
+    state: dict[str, Any],
+    llm_call_id: int,
+    offset: int,
+    e: loop.ToolFinished,
+) -> None:
+    with factory() as db:
+        db.add(
+            ToolCall(
+                user_id=user_id,
+                chat_id=state["chat_id"],
+                message_id=state["assistant_id"],
+                llm_call_id=llm_call_id,
+                call_id=clean(e.call_id)[:64],
+                name=clean(e.name)[:100],
+                source=e.source,
+                args=clean(e.args),
+                result=clean(e.result),
+                status=e.status,
+                duration_ms=e.duration_ms,
+                text_offset=offset,
+            )
+        )
+        db.commit()

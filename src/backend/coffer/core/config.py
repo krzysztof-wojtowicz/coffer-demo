@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     # Max request body (413 above it); a bit over the 1 MB import cap plus multipart overhead.
     max_request_bytes: int = Field(default=2 * 1024 * 1024, gt=0)
     price_refresh_minutes: int = Field(default=0, ge=0, le=1440)
+    # Advisor: a local Ollama server is the only place chat data is sent to.
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "qwen3:8b"
+    ollama_num_ctx: int = Field(default=16384, ge=2048)
+    ollama_timeout_s: float = Field(default=120, gt=0)  # idle read timeout per LLM call
+    advisor_max_tool_rounds: int = Field(default=6, ge=1)
 
     @field_validator("database_url")
     @classmethod

@@ -1,0 +1,142 @@
+import datetime as dt
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from coffer.core.money import PctStr
+
+MAX_MESSAGE = 4000
+MAX_TITLE = 80
+
+
+class SendIn(BaseModel):
+    chat_id: int | None = None
+    content: str
+    model: str | None = Field(None, max_length=100)
+    thinking: bool | None = None
+
+    @field_validator("content")
+    @classmethod
+    def _content(cls, value: str) -> str:
+        value = value.strip()
+        if "\x00" in value or not 1 <= len(value) <= MAX_MESSAGE:
+            raise ValueError(f"Wiadomość musi mieć od 1 do {MAX_MESSAGE} znaków")
+        return value
+
+
+class ChatPatch(BaseModel):
+    title: str | None = None
+    model: str | None = Field(None, max_length=100)
+    thinking: bool | None = None
+
+    @field_validator("title")
+    @classmethod
+    def _title(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if "\x00" in value or not 1 <= len(value) <= MAX_TITLE:
+            raise ValueError(f"Tytuł musi mieć od 1 do {MAX_TITLE} znaków")
+        return value
+
+
+class ModelOut(BaseModel):
+    name: str
+    thinking: bool
+
+
+class StatusOut(BaseModel):
+    available: bool
+    error: str | None  # Polish explanation when not available
+    models: list[ModelOut]
+    default_model: str | None
+
+
+class ChatOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    title: str
+    model: str
+    thinking: bool
+    created_at: dt.datetime
+    updated_at: dt.datetime
+    running: bool = False
+
+
+class ToolCallOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    message_id: int
+    llm_call_id: int
+    call_id: str
+    name: str
+    label: str
+    source: str
+    args: dict[str, Any]
+    result: dict[str, Any]
+    status: str
+    duration_ms: int
+    text_offset: int
+    created_at: dt.datetime
+
+
+class MessageOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    seq: int
+    role: str
+    content: str
+    thinking: str | None
+    status: str
+    created_at: dt.datetime
+    tool_calls: list[ToolCallOut] = []
+
+
+class ChatDetailOut(ChatOut):
+    messages: list[MessageOut]
+
+
+class LlmCallOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    message_id: int
+    seq: int
+    model: str
+    prompt_version: str
+    request: dict[str, Any]
+    response: dict[str, Any]
+    prompt_tokens: int
+    completion_tokens: int
+    total_ms: int
+    load_ms: int
+    eval_ms: int
+    status: str
+    created_at: dt.datetime
+
+
+class ToolStatOut(BaseModel):
+    name: str
+    source: str
+    calls: int
+    failures: int
+
+
+class UsageOut(BaseModel):
+    llm_calls: int
+    prompt_tokens: int
+    completion_tokens: int
+    total_ms: int
+    eval_ms: int
+    tokens_per_second: PctStr | None
+    models: list[str]
+    tools: list[ToolStatOut]
+
+
+class AdvancedOut(BaseModel):
+    usage: UsageOut
+    llm_calls: list[LlmCallOut]
+    tool_calls: list[ToolCallOut]

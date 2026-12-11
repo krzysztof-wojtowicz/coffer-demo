@@ -12,7 +12,7 @@ A person managing their own budget, with no expert financial knowledge, who want
 - **Saving:** where can I stop spending, and how do I start saving month by month?
 
 ## Role of the AI assistant
-Finding opportunities, analysing the portfolio in context, and showing suggestions about asset purchases. **Currently removed:** it will be rebuilt for local LLMs after the refactor (F31–F38 and N03 are unimplemented; see the [roadmap](roadmap.md)).
+Finding opportunities, analysing the portfolio in context, and showing suggestions about asset purchases. The assistant is **Stocky**, the app's cockatoo: a chat in the "Doradca" tab, run on a local LLM (Ollama). Stocky answers from the user's own data, calls tools for exact numbers and market news, and shows every tool call so the user can see where an answer came from. In this version Stocky only analyses and informs; it never changes data (A5). Its suggestions are informational, with a disclaimer (N3). The chat with read-only data tools shipped in `add-advisor-chat` (F31–F33, F36–F38, N03); market news, web access and MCP servers are **planned** in `add-advisor-mcp` (F34, F35; see the [roadmap](roadmap.md)).
 
 ## Scope
 In: UI, database, an engine that analyses the portfolio and purchases (the AI assistant is planned, see above).

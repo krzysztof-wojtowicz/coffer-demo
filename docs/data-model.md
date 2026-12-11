@@ -23,7 +23,9 @@ Database: PostgreSQL 16 in Docker (`compose.yaml`). Only Alembic migrations crea
 | `0011_drop_tx_currency` | drops `transactions.currency` and `transactions.base_amount` (PLN only; `amount` is the value; `downgrade` re-adds both, filled from `amount`) |
 | `0012_ui_upgrades` | adds `users.display_name` (`varchar(50)`, NOT NULL; the upgrade first deletes all users, so all data); renames profile classes `stocks→stock`, `bonds→bond`, `deposit→cash`; drops `budget_limits` (`downgrade` recreates it empty and maps classes back; `commodity` and the `deposit`/`cash` merge are not restored) |
 
-New revisions take the next free number from `0013`; `down_revision` is always the current head (`alembic heads`).
+| `0013_advisor` | `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls` (module `advisor`; `downgrade` drops them) |
+
+New revisions take the next free number from `0014`; `down_revision` is always the current head (`alembic heads`).
 
 ### 1.2 Table notes
 
@@ -35,6 +37,8 @@ What the ER diagram doesn't show:
 - **`investment_profiles`** (`profile`): `preferred_classes` is JSONB and uses the shared asset-class list (`AssetClass` in `coffer/analytics/allocation.py`: `stock, etf, bond, real_estate, commodity, crypto, cash`).
 - **`market_quotes`**: global, one row per symbol per day (UPSERT). FX rates are stored here as `<CCY>PLN=X` pairs; there is no `fx_rates` table.
 - **`opening_balances`** (`cash`): the amount may be negative; the balance is valid at the start of `as_of`, and transactions dated on or after it add to it.
+
+**Advisor tables** (`advisor`). Each has `user_id` with `ON DELETE CASCADE` and cascades down the chain `chat → message → llm call → tool call`. `advisor_messages` has `UNIQUE (chat_id, seq)` and CHECKs on `role` (`user`, `assistant`) and `status` (`complete`, `streaming`, `stopped`, `failed`). `advisor_llm_calls` keeps the raw `request` and `response` as JSONB plus token counts and timings, so the chat is the only place that stores them (they hold the user's financial data, so deleting the chat or account deletes them). `advisor_tool_calls.text_offset` is the length of the answer text when the call started, so the UI shows the row in place. Titles are at most 80 characters.
 
 ### 1.3 Known issues (most serious first)
 
@@ -76,6 +80,7 @@ What stays: every FK to `users` cascades (account deletion is one `DELETE`), all
 | `portfolio` | `holdings` | `budget` |
 | `cash` | `opening_balances` | `budget` |
 | `market` | `market_quotes` (+ planned `fx_rates`) | `portfolio`, `transactions` |
+| `advisor` | `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls` | nobody |
 | `analytics` | none (pure functions on dataclasses) | |
 
 Only the owning module changes its tables (migration + `models.py`). Cross-module FKs are allowed (e.g. `transactions.category_id → categories`), but a module never imports another module's models.

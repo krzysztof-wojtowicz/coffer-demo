@@ -4,7 +4,7 @@ schema: spec-driven
 context: |
   Stockatoo (code name and Python package: `coffer`) is a personal-finance web app (student project, 4 people).
   Stack: Python 3 / FastAPI / SQLAlchemy / Alembic / PostgreSQL backend in src/backend,
-  React + TypeScript + Vite + Tailwind frontend in src/frontend. The AI assistant was removed and will be rebuilt for local LLMs after the refactor.
+  React + TypeScript + Vite + Tailwind frontend in src/frontend. The AI assistant is Stocky, a chat on a local LLM (Ollama) in the "Doradca" tab (module `advisor`).
   Constraints an agent cannot infer:
   - Money is Decimal only (NUMERIC(14,2) in DB, strings in JSON), rounded with coffer.core.money.quantize (ROUND_HALF_UP).
   - Totals are computed only in coffer.analytics (pure functions, no DB, no FastAPI).
