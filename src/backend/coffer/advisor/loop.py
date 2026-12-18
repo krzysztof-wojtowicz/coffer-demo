@@ -205,8 +205,8 @@ def _run_tool(
         outcome = ToolOutcome("blocked", {"error": "blocked", "reason": verdict.reason}, 0)
     else:
         outcome = call(registry, ctx, requested.name, requested.args)
-        if source == "builtin" and outcome.status == "ok" and requested.name != "get_quote":
-            taint.add_result(outcome.result)  # user data from now on must stay out of the web
+        if source == "builtin" and outcome.full is not None and requested.name != "get_quote":
+            taint.add_result(outcome.full)  # uncut: a truncated result still shows the model data
     yield ToolFinished(
         requested.call_id,
         requested.name,

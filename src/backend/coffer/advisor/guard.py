@@ -120,16 +120,20 @@ class Taint:
         elif isinstance(result, str) and _PLAIN_NUMBER.fullmatch(result):
             self.amounts.append(Decimal(result))
 
-    def leaks_into(self, text: str) -> bool:
-        """Checks the text as written and URL-decoded ("jan%40x.pl", "Jan+Kowalski")."""
+    def leaks_into(self, text: str, url: bool = False) -> bool:
+        """Checks the text as written and URL-decoded ("jan%40x.pl", "Jan+Kowalski").
+
+        In a URL, whole amounts under 1000 are not checked: "18" of 18.00 PLN is everywhere in
+        dates and ids of news links.
+        """
         variants = {_norm(text)}
         decoded = text
         for _ in range(2):  # also a double-encoded value
             decoded = unquote_plus(decoded)
             variants.add(_norm(decoded))
-        return any(self._leaks_into(v) for v in variants)
+        return any(self._leaks_into(v, url) for v in variants)
 
-    def _leaks_into(self, low: str) -> bool:
+    def _leaks_into(self, low: str, url: bool) -> bool:
         if self.email and len(self.email) >= MIN_NAME and _norm(self.email) in low:
             return True
         name = _norm(self.display_name or "")
@@ -137,7 +141,12 @@ class Taint:
             return True
         if any(len(d) >= MIN_DESCRIPTION and d in low for d in map(_norm, self.descriptions)):
             return True
-        big = {a for a in self.amounts if abs(a) >= MIN_AMOUNT}
+        big = {
+            a
+            for a in self.amounts
+            if abs(a) >= MIN_AMOUNT
+            and not (url and abs(a) < BARE_WHOLE_MIN and a == a.to_integral_value())
+        }
         return any(_amount_pattern(a).search(low) for a in big)
 
 
@@ -199,8 +208,8 @@ def check_args(args: dict[str, Any], taint: Taint, network: bool = True) -> Verd
     if not network:
         return OK
     texts = _strings(args)
-    for _, text in texts:
-        if taint.leaks_into(text):
+    for key, text in texts:
+        if taint.leaks_into(text, _is_url(key, text)):
             return Verdict(False, PRIVACY)
     for key, text in texts:
         if len(text) > (MAX_URL if _is_url(key, text) else MAX_TEXT):

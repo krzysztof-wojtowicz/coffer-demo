@@ -1534,6 +1534,35 @@ def test_dated_news_url_is_allowed_with_a_tainted_amount() -> None:
     assert check_args({"url": url}, taint, True).ok
 
 
+def test_small_whole_amount_does_not_block_a_dated_url_but_still_blocks_a_query() -> None:
+    taint = make_taint(amounts=["18.00"])
+    assert check_args({"url": "https://example.com/news/2026/12/18/orlen"}, taint, True).ok
+    assert blocked({"query": "co kupić za 18 zł"}, taint)
+
+
+def test_cached_quote_is_not_offered_while_the_market_server_offers_a_live_one(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from coffer.advisor import mcp as mcp_module
+
+    live = SimpleNamespace(
+        name="stockatoo-market__get_quote",
+        label_pl="Notowanie",
+        description="",
+        server="stockatoo-market",
+        network=True,
+        schema={"type": "object"},
+    )
+    hub = SimpleNamespace(ensure=lambda: None, tools=lambda: [live])
+    monkeypatch.setattr(mcp_module, "current_hub", lambda: hub)
+    names = set(mcp_module.registry())
+    assert "stockatoo-market__get_quote" in names and "get_quote" not in names
+    monkeypatch.setattr(mcp_module, "current_hub", lambda: None)
+    assert "get_quote" in mcp_module.registry()
+
+
 def test_percentage_without_user_data_does_not_taint() -> None:
     assert check_args({"query": "inflacja 3.5% w 2026"}, make_taint(), True).ok
 
@@ -1696,6 +1725,26 @@ def test_transaction_description_from_a_tool_result_taints_later_calls(
     ]
     events = send(client, "Sprawdź sklep")[1]
     assert [r["status"] for r in tool_results(events)] == ["ok", "blocked"]
+
+
+def test_truncated_tool_result_still_taints_later_calls(
+    mcp_app, llm, db, user, category_id, monkeypatch
+) -> None:
+    from coffer.advisor import tools as tools_module
+
+    monkeypatch.setattr(tools_module, "MAX_RESULT_CHARS", 50)  # every result gets cut
+    add_tx(db, user, dt.date(2026, 10, 3), "-12.00", category_id("Jedzenie"))
+    db.execute(sa_update(Transaction).values(description="ZABKA Marszalkowska 99"))
+    db.commit()
+    client = mcp_app([entry("fakeweb", ["search"], network=True)])
+    llm.turns = [
+        tool_turn("search_transactions", {}),
+        tool_turn("fakeweb__search", {"query": "zabka marszalkowska 99 opinie"}, call_id="c2"),
+        text_turn("ok"),
+    ]
+    results = tool_results(send(client, "Sprawdź sklep")[1])
+    assert results[0]["result"].get("truncated") is True
+    assert [r["status"] for r in results] == ["ok", "blocked"]
 
 
 @pytest.mark.parametrize(

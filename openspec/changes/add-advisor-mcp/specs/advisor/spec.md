@@ -14,7 +14,7 @@ The advisor SHALL connect to the MCP servers listed in its configuration file an
 - **THEN** the call is shown as failed with "Przekroczono czas odpowiedzi", the model receives the error, and the answer continues
 
 ### Requirement: Market data server (F34)
-The app SHALL provide its own MCP server "stockatoo-market". Its tools return a live quote, price statistics for a period (change, minimum, maximum), a company profile, a ticker's news (title, publisher, date, URL), a symbol search and an FX rate, each with its date and source. It SHALL receive no user data, and SHALL also be usable by other MCP clients.
+The app SHALL provide its own MCP server "stockatoo-market". Its tools return a live quote, price statistics for a period (change, minimum, maximum), a company profile, a ticker's news (title, publisher, date, URL), a symbol search and an FX rate, each with its date and source. It SHALL receive no user data, and SHALL also be usable by other MCP clients. While its live quote is offered, the built-in cached quote tool SHALL NOT be offered.
 
 #### Scenario: Symbol search then quote
 - **WHEN** the user asks "Ile kosztuje teraz akcja Orlenu?"

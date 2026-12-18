@@ -380,6 +380,9 @@ def registry() -> dict[str, Tool]:
             network=t.network,
             json_schema=t.schema,
         )
+    # The market server's quote is cache first, then live: the cached-only one is redundant.
+    if "stockatoo-market__get_quote" in tools:
+        del tools["get_quote"]
     return tools
 
 
