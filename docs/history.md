@@ -60,6 +60,9 @@ To simplify the refactoring, the AI assistant was removed (change `remove-ai-age
 ## Advisor chat (Nov 2026)
 Change `add-advisor-chat`: the assistant is back as **Stocky**, a chat in the "Doradca" tab on a local LLM through Ollama (default `qwen3:8b`). New module `coffer.advisor` (migration `0013`: `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls`), streamed answers over SSE with a stop button, a financial snapshot plus eight read-only tools whose numbers come from new `coffer.analytics` functions (`spending`, `calc`, `planning`, `usage`), visible tool calls, optional thinking, saved chats, preset questions, a model picker and the "Zaawansowane" view (overview, timeline, raw requests). Works without Ollama (N08); everything stays local (N03). It replaces the assistant removed above; the old multi-provider design was not restored. Internet and MCP follow in `add-advisor-mcp`.
 
+## Advisor advice quality (Dec 2026)
+PR #29 (no OpenSpec change, spec edited directly): the system prompt (`PROMPT_VERSION` 2) asks Stocky for concrete, personal advice instead of refusing investment questions, with no disclaimer in answers (the UI shows one under the input). The snapshot uses Polish labels, lists money set aside for savings and investments apart from spending and adds the emergency fund status. New analytics: `MonthSummary.budget_expenses`, `CategoryRow.in_budget` and `planning.emergency_fund`; the spending tools return `in_budget` and `months_with_transactions`.
+
 ## UI refactor (Nov 2026)
 Change `ui-refactor`: the light/dark/system theme switch was removed and the app is dark only ("night ledger" tokens, including `chart-1..7`). Duplicated markup became shared `Signed`, `Stat`, `Bar`, `BarList`; `lib/money.ts` was folded into `lib/format.ts`; the allocation bars became an SVG donut (`AllocationChart`); Geist fonts are self-hosted. Behaviour is unchanged. See [architecture.md](architecture.md) §5.
 

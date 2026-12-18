@@ -140,7 +140,7 @@ flowchart LR
     portfolio -.->|"valuation, loaded lazily"| market
     portfolio --> accounts
     portfolio --> core
-    advisor -->|"month_summary, spending, calc, savings_plan, usage"| analytics
+    advisor -->|"month_summary, spending, calc, planning, usage"| analytics
     advisor -->|"service: summaries, search"| transactions
     advisor --> budget
     advisor --> portfolio

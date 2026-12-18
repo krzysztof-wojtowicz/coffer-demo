@@ -94,8 +94,8 @@ When the LLM fails or times out during an answer, the system SHALL end the strea
 Every LLM call SHALL include a snapshot of the user's data, computed when the answer starts:
 - today's date
 - the investment profile and target allocation, or a note that none is set
-- the last full month's income, expenses, surplus and expense categories, with money set aside for savings and investments listed apart from spending
-- net worth, and how many months of that month's expenses the cash covers against a 3-month emergency fund
+- the last full month's income, expenses, surplus and expense categories
+- net worth and the emergency fund status
 - the 10 largest portfolio positions with value, share and gain, and the gap from the target allocation
 
 #### Scenario: Question answered from the snapshot
@@ -105,6 +105,14 @@ Every LLM call SHALL include a snapshot of the user's data, computed when the an
 #### Scenario: New user with no data
 - **WHEN** a user with no transactions, holdings or profile sends a message
 - **THEN** the snapshot states that each part is empty, and Stocky's answer can suggest adding data
+
+#### Scenario: Money set aside is not spending
+- **WHEN** last month's expenses include transfers in categories outside the budget (savings, investments)
+- **THEN** the snapshot counts only in-budget categories as expenses and lists the set-aside categories separately
+
+#### Scenario: Emergency fund status
+- **WHEN** the user had in-budget expenses last month
+- **THEN** the snapshot states how many months of those expenses the cash covers, the 3-month target and the amount missing
 
 ### Requirement: Read-only data tools (F31, F33, F36, F37)
 During an answer, Stocky SHALL be able to call these tools:
