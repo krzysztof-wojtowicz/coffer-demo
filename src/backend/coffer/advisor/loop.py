@@ -7,9 +7,10 @@ from collections.abc import Generator, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
+from coffer.advisor import guard
 from coffer.advisor.llm import LLM, ChatRequest, Chunk, Final, LLMError, Stats, ToolRequest
 from coffer.advisor.prompt import FINAL_NOTE
-from coffer.advisor.tools import Tool, ToolContext, call
+from coffer.advisor.tools import Tool, ToolContext, ToolOutcome, call
 
 CANCEL_POLL_S = 0.25  # how often a silent LLM call is checked for a stop request
 _END = object()
@@ -76,11 +77,14 @@ def run(
     num_ctx: int,
     max_rounds: int,
     cancel: threading.Event,
+    taint: guard.Taint | None = None,
 ) -> Generator[Event]:
     """Runs until the model answers in text only, `cancel` is set, or the LLM fails.
 
-    `messages` is extended in place with the tool exchange of the answer.
+    `messages` is extended in place with the tool exchange of the answer. `taint` is what the
+    privacy guard keeps out of internet tools; it grows with every user-data tool result.
     """
+    taint = guard.Taint() if taint is None else taint
     schemas = [t.schema() for t in registry.values()]
     for seq in range(1, max_rounds + 2):
         with_tools = seq <= max_rounds  # the extra last call asks for the final answer
@@ -157,7 +161,7 @@ def run(
             if cancel.is_set():
                 yield Finished("stopped")
                 return
-            yield from _run_tool(ctx, registry, requested, messages)
+            yield from _run_tool(ctx, registry, requested, messages, taint)
     yield Finished("complete")  # unreachable: the last round has no tools
 
 
@@ -190,12 +194,19 @@ def _run_tool(
     registry: dict[str, Tool],
     requested: ToolRequest,
     messages: list[dict[str, Any]],
+    taint: guard.Taint,
 ) -> Iterator[Event]:
     tool = registry.get(requested.name)
     source = tool.source if tool else "builtin"
     label = tool.label_pl if tool else requested.name
     yield ToolStarted(requested.call_id, requested.name, label, requested.args, source)
-    outcome = call(registry, ctx, requested.name, requested.args)
+    verdict = guard.check_call(requested.args, taint, bool(tool and tool.network))
+    if verdict.blocked:  # never reaches the server; the model gets the reason and can rephrase
+        outcome = ToolOutcome("blocked", {"error": "blocked", "reason": verdict.reason}, 0)
+    else:
+        outcome = call(registry, ctx, requested.name, requested.args)
+        if source == "builtin" and outcome.full is not None and requested.name != "get_quote":
+            taint.add_result(outcome.full)  # uncut: a truncated result still shows the model data
     yield ToolFinished(
         requested.call_id,
         requested.name,

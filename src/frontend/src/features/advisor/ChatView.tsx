@@ -1,6 +1,7 @@
 import { Card } from '../../components/ui/Card'
 import { Link } from 'react-router-dom'
 import { pl } from '../../i18n/pl'
+import { Capabilities } from './Capabilities'
 import { Composer } from './Composer'
 import { MessageList } from './MessageList'
 import { ModelPicker } from './ModelPicker'
@@ -51,7 +52,11 @@ export function ChatView({
         )}
       </header>
       {status && <OfflineBanner status={status} />}
-      {empty ? <PresetQuestions onPick={onSend} disabled={offline || running} /> : <MessageList messages={messages} live={live} />}
+      {empty ? <PresetQuestions
+          onPick={onSend}
+          disabled={offline || running}
+          news={status?.mcp_servers?.some((s) => s.name === 'stockatoo-market' && s.status === 'available')}
+        /> : <MessageList messages={messages} live={live} />}
       <div className="space-y-2 border-t border-border p-4">
         {error && (
           <p role="alert" className="text-sm text-negative">
@@ -59,14 +64,17 @@ export function ChatView({
           </p>
         )}
         {status && (
-          <ModelPicker
-            models={status.models}
-            model={model}
-            thinking={thinking}
-            disabled={running || offline}
-            onModel={onModel}
-            onThinking={onThinking}
-          />
+          <div className="flex flex-wrap items-center gap-3">
+            <ModelPicker
+              models={status.models}
+              model={model}
+              thinking={thinking}
+              disabled={running || offline}
+              onModel={onModel}
+              onThinking={onThinking}
+            />
+            <Capabilities status={status} />
+          </div>
         )}
         <Composer disabled={offline} running={running} onSend={onSend} onStop={onStop} />
       </div>

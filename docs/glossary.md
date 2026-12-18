@@ -32,3 +32,6 @@ One term, one meaning. Polish UI names are in parentheses.
 | **Advisor** (Doradca) | The module and navbar tab (`/doradca`) with the chat with Stocky, run on a local LLM (Ollama). Read-only: it never changes user data. |
 | **Tool call** | A request from the model to run one read-only function (month summary, transaction search, calculator…). Shown in the chat as a collapsible row with arguments, status, duration and result. |
 | **Snapshot** | The compact summary of the user's data (profile, last full month, net worth, top positions) that starts every conversation, so Stocky can answer simple questions without tools. |
+| **MCP server** | A separate process that offers tools to the model over the Model Context Protocol. Stocky uses `stockatoo-market` (ours, market data) and `fetch` (web pages), configured in `mcp_servers.json`. |
+| **Privacy guard** | The check before every internet tool call that blocks arguments containing the user's data (identity, descriptions, amounts) or local addresses. Shown as "Zablokowano (prywatność)". Catches literal leaks only. |
+| **Sources** (Źródła) | The list of pages an answer used, with a link and a date, built from internet tool calls. |

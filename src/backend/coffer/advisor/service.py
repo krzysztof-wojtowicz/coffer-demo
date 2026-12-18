@@ -1,11 +1,13 @@
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
-from coffer.advisor import loop, runs
+from coffer.accounts import service as accounts
+from coffer.advisor import guard, loop, mcp, runs, sources
 from coffer.advisor.llm import LLM, LLMUnavailable, ModelInfo
 from coffer.advisor.models import Chat, LlmCall, Message, ToolCall
 from coffer.advisor.prompt import PROMPT_VERSION, build_messages, system_prompt
@@ -15,11 +17,14 @@ from coffer.advisor.schemas import (
     ChatOut,
     ChatPatch,
     LlmCallOut,
+    McpServerOut,
     MessageOut,
     ModelOut,
     SendIn,
+    SourceOut,
     StatusOut,
     ToolCallOut,
+    ToolInfoOut,
     UsageOut,
 )
 from coffer.advisor.snapshot import build as build_snapshot
@@ -68,15 +73,28 @@ def _default_model(models: list[ModelInfo]) -> ModelInfo:
 
 
 def status(llm: LLM) -> StatusOut:
+    hub = mcp.current_hub()
+    tools = {
+        "mcp_servers": [
+            McpServerOut(
+                name=s.name,
+                status=s.status,
+                tools=[ToolInfoOut(name=n, label=label) for n, label in s.tools],
+            )
+            for s in (hub.status() if hub else [])
+        ],
+        "builtin_tools": [ToolInfoOut(name=t.name, label=t.label_pl) for t in REGISTRY.values()],
+    }
     try:
         models = _models(llm)
     except AdvisorError as exc:
-        return StatusOut(available=False, error=exc.message, models=[], default_model=None)
+        return StatusOut(available=False, error=exc.message, models=[], default_model=None, **tools)
     return StatusOut(
         available=True,
         error=None,
         models=[ModelOut(name=m.name, thinking=m.thinking) for m in models],
         default_model=_default_model(models).name,
+        **tools,
     )
 
 
@@ -98,13 +116,14 @@ def _chat_out(chat: Chat) -> ChatOut:
 
 def _tool_call_out(row: ToolCall) -> ToolCallOut:
     tool = REGISTRY.get(row.name)
+    label = tool.label_pl if tool else mcp.label_for(row.name) or row.name
     return ToolCallOut(
         id=row.id,
         message_id=row.message_id,
         llm_call_id=row.llm_call_id,
         call_id=row.call_id,
         name=row.name,
-        label=tool.label_pl if tool else row.name,
+        label=label,
         source=row.source,
         args=row.args,
         result=row.result,
@@ -136,10 +155,29 @@ def get_chat(db: Session, user_id: int, chat_id: int) -> ChatDetailOut | None:
     return ChatDetailOut(
         **_chat_out(chat).model_dump(),
         messages=[
-            MessageOut.model_validate(m).model_copy(update={"tool_calls": by_message.get(m.id, [])})
+            MessageOut.model_validate(m).model_copy(
+                update={
+                    "tool_calls": by_message.get(m.id, []),
+                    "sources": _sources_out(
+                        sources.collect(
+                            (t.args, t.result, t.status, _local_date(t.created_at))
+                            for t in by_message.get(m.id, [])
+                        )
+                    ),
+                }
+            )
             for m in messages
         ],
     )
+
+
+def _local_date(moment: Any) -> Any:
+    """The app's local date, as `ctx.today` is when the answer is live."""
+    return moment.astimezone(ZoneInfo(get_settings().timezone)).date()
+
+
+def _sources_out(found: list[sources.Source]) -> list[SourceOut]:
+    return [SourceOut(url=s.url, fetched_at=s.fetched_at) for s in found]
 
 
 def patch_chat(db: Session, user_id: int, chat_id: int, data: ChatPatch) -> ChatOut | None:
@@ -259,6 +297,7 @@ def stream(
     offsets: dict[str, int] = {}
     llm_call_id = 0
     tokens = [0, 0]
+    finished: list[tuple[dict[str, Any], dict[str, Any], str, Any]] = []
 
     def finalize() -> None:
         if state["done"] or not state["assistant_id"]:
@@ -308,20 +347,30 @@ def stream(
 
         with factory() as db:
             snapshot = build_snapshot(db, user_id, ctx.today)
-        schemas = [t.schema() for t in REGISTRY.values()]
+        registry = mcp.registry()  # may wait briefly for MCP servers that are still starting
+        taint = guard.Taint()
+        taint.add_text(snapshot)
+        with factory() as db:
+            taint.email, taint.display_name = accounts.identity(db, user_id) or (None, None)
+        schemas = [t.schema() for t in registry.values()]
         messages = build_messages(
-            system_prompt(snapshot), history, body.content, schemas, settings.ollama_num_ctx
+            system_prompt(snapshot, any(t.network for t in registry.values())),
+            history,
+            body.content,
+            schemas,
+            settings.ollama_num_ctx,
         )
         events = loop.run(
             ctx,
             llm,
-            REGISTRY,
+            registry,
             messages,
             model=plan.model,
             think=plan.think,
             num_ctx=settings.ollama_num_ctx,
             max_rounds=settings.advisor_max_tool_rounds,
             cancel=handle.cancel,
+            taint=taint,
         )
         for event in events:
             match event:
@@ -351,6 +400,7 @@ def stream(
                     _save_tool_call(
                         factory, user_id, state, llm_call_id, offsets[event.call_id], event
                     )
+                    finished.append((event.args, event.result, event.status, ctx.today))
                     yield (
                         "tool_result",
                         {
@@ -378,6 +428,9 @@ def stream(
                 "message_id": state["assistant_id"],
                 "status": state["status"],
                 "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]},
+                "sources": [
+                    s.model_dump(mode="json") for s in _sources_out(sources.collect(finished))
+                ],
             },
         )
     finally:

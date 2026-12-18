@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from coffer.accounts.api import redacted_validation_handler
 from coffer.accounts.api import router as accounts_router
 from coffer.advisor.api import router as advisor_router
+from coffer.advisor.mcp import start_hub, stop_hub
 from coffer.advisor.runs import recover
 from coffer.budget.api import router as budget_router
 from coffer.cash.api import router as cash_router
@@ -44,9 +45,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if refresh_minutes > 0
             else None
         )
+        start_hub()  # connects MCP servers in the background; never blocks startup
         try:
             yield
         finally:
+            stop_hub()
             if scheduler is not None:
                 scheduler.stop()
 

@@ -20,7 +20,7 @@ class LlmCallUsage:
 class ToolCallUsage:
     name: str
     source: str
-    status: str  # "ok" | "error"
+    status: str  # "ok" | "error" | "blocked"
 
 
 @dataclass(frozen=True)
@@ -29,6 +29,14 @@ class ToolStat:
     source: str
     calls: int
     failures: int
+
+
+@dataclass(frozen=True)
+class ServerStat:
+    name: str
+    calls: int
+    failed: int
+    blocked: int
 
 
 @dataclass(frozen=True)
@@ -41,6 +49,7 @@ class ChatUsage:
     tokens_per_second: Decimal | None  # completion tokens over generation time
     models: list[str]  # in order of first use
     tools: list[ToolStat]
+    servers: list[ServerStat]  # MCP servers only, in order of first use
 
 
 def chat_usage(calls: Sequence[LlmCallUsage], tool_calls: Sequence[ToolCallUsage]) -> ChatUsage:
@@ -53,10 +62,16 @@ def chat_usage(calls: Sequence[LlmCallUsage], tool_calls: Sequence[ToolCallUsage
     )
     totals: Counter[tuple[str, str]] = Counter()
     failures: Counter[tuple[str, str]] = Counter()
+    servers: dict[str, list[int]] = {}  # name -> [calls, failed, blocked]
     for t in tool_calls:
         totals[(t.name, t.source)] += 1
-        if t.status != "ok":
+        if t.status == "error":
             failures[(t.name, t.source)] += 1
+        if t.source.startswith("mcp:"):
+            n = servers.setdefault(t.source.removeprefix("mcp:"), [0, 0, 0])
+            n[0] += 1
+            n[1] += t.status == "error"
+            n[2] += t.status == "blocked"
     return ChatUsage(
         llm_calls=len(calls),
         prompt_tokens=sum(c.prompt_tokens for c in calls),
@@ -66,4 +81,5 @@ def chat_usage(calls: Sequence[LlmCallUsage], tool_calls: Sequence[ToolCallUsage
         tokens_per_second=tps,
         models=list(dict.fromkeys(c.model for c in calls)),
         tools=[ToolStat(n, s, k, failures[(n, s)]) for (n, s), k in totals.items()],
+        servers=[ServerStat(name, *n) for name, n in servers.items()],
     )

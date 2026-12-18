@@ -1,13 +1,22 @@
 import { StockyAvatar } from '../../components/Logo'
 import { pl } from '../../i18n/pl'
 
-export function PresetQuestions({ onPick, disabled }: { onPick: (q: string) => void; disabled?: boolean }) {
+export function PresetQuestions({
+  onPick,
+  disabled,
+  news,
+}: {
+  onPick: (q: string) => void
+  disabled?: boolean
+  news?: boolean
+}) {
+  const presets = news ? [...pl.advisor.presets, pl.advisor.newsPreset] : pl.advisor.presets
   return (
     <div className="mx-auto flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-y-auto p-4 text-center">
       <StockyAvatar className="size-14" />
       <p className="max-w-md text-sm text-muted">{pl.advisor.greeting}</p>
       <div className="flex max-w-2xl flex-wrap justify-center gap-2">
-        {pl.advisor.presets.map((q) => (
+        {presets.map((q) => (
           <button
             key={q}
             type="button"

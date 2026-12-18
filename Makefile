@@ -1,10 +1,12 @@
 BACKEND = cd src/backend && uv run
 FRONTEND = cd src/frontend
 
-.PHONY: setup db-up db-down migrate dev-api dev-web test-backend lint check-web check-web-clean check openapi seed prices openspec-skills
+.PHONY: setup db-up db-down migrate dev-api dev-web test-backend lint check-web check-web-clean check openapi seed prices mcp-market openspec-skills
 
 setup:
 	cd src/backend && uv sync
+	# pre-fetch the pinned MCP servers so the first answer does not wait for a download
+	uvx mcp-server-fetch@2026.12.11 --help > /dev/null || echo "warning: could not pre-fetch MCP servers (offline?)"
 	cd src/frontend && npm install
 
 db-up:
@@ -50,6 +52,10 @@ seed:
 
 prices:
 	$(BACKEND) python -m coffer.scripts.refresh_prices
+
+# The market-data MCP server over stdio; inspect with: npx @modelcontextprotocol/inspector make mcp-market
+mcp-market:
+	$(BACKEND) python -m coffer.market.mcp_server
 
 # Refresh OpenSpec skills for Claude Code as real files in .claude/skills (openspec 2.x writes
 # symlinks into .agents/, which we don't keep).

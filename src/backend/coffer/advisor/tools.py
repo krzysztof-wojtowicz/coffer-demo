@@ -49,6 +49,8 @@ class Tool:
     params: type[BaseModel]
     run: Callable[[ToolContext, Any], dict[str, Any]]
     source: str = "builtin"
+    network: bool = False  # reaches the internet: the privacy guard checks its arguments
+    json_schema: dict[str, Any] | None = None  # MCP tools bring their own schema
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -56,16 +58,17 @@ class Tool:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.params.model_json_schema(),
+                "parameters": self.json_schema or self.params.model_json_schema(),
             },
         }
 
 
 @dataclass(frozen=True)
 class ToolOutcome:
-    status: str  # "ok" | "error"
+    status: str  # "ok" | "error" | "blocked"
     result: dict[str, Any]
     duration_ms: int
+    full: dict[str, Any] | None = None  # the uncut ok result: the privacy taint reads this one
 
 
 class _NoParams(BaseModel):
@@ -353,10 +356,10 @@ def builtin_tools() -> dict[str, Tool]:
 
 
 def _cut(result: dict[str, Any]) -> dict[str, Any]:
-    """JSON-safe result (Decimal and dates as strings), cut when over the size limit."""
-    text = json.dumps(result, default=str, ensure_ascii=False)
+    """The JSON-safe result, cut when over the size limit."""
+    text = json.dumps(result, ensure_ascii=False)
     if len(text) <= MAX_RESULT_CHARS:
-        return json.loads(text)
+        return result
     return {"truncated": True, "partial_json": text[:MAX_RESULT_CHARS]}
 
 
@@ -366,6 +369,7 @@ def call(
     """Runs a tool; every failure becomes an error result for the model."""
     started = time.monotonic()
     tool = registry.get(name)
+    full: dict[str, Any] | None = None
     try:
         if tool is None:
             raise ToolError(f"Nieznane narzędzie: {name}")
@@ -374,12 +378,14 @@ def call(
         except ValidationError as exc:
             reasons = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
             raise ToolError(f"Nieprawidłowe argumenty: {reasons}") from exc
-        status, result = "ok", _cut(tool.run(ctx, params))
+        safe = json.loads(json.dumps(tool.run(ctx, params), default=str, ensure_ascii=False))
+        status, result, full = "ok", _cut(safe), safe  # Decimal and dates became strings
     except ToolError as exc:
         status, result = "error", {"error": str(exc)}
     except Exception as exc:
         status, result = "error", {"error": f"Narzędzie nie zadziałało ({type(exc).__name__})"}
-    return ToolOutcome(status, result, int((time.monotonic() - started) * 1000))
+    ms = int((time.monotonic() - started) * 1000)
+    return ToolOutcome(status, result, ms, full)
 
 
 REGISTRY = builtin_tools()

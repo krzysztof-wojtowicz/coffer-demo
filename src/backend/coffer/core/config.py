@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     ollama_num_ctx: int = Field(default=16384, ge=2048)
     ollama_timeout_s: float = Field(default=120, gt=0)  # idle read timeout per LLM call
     advisor_max_tool_rounds: int = Field(default=6, ge=1)
+    # MCP servers Stocky may use (JSON, see mcp_servers.json); a missing file means none.
+    mcp_config: Path = Path(__file__).resolve().parents[2] / "mcp_servers.json"
 
     @field_validator("database_url")
     @classmethod

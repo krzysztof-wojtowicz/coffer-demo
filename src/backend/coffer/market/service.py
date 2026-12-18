@@ -400,3 +400,195 @@ def _with_timeout[T](func: Callable[[], T], timeout: float = HTTP_TIMEOUT_S) -> 
     if error:
         raise error[0]
     return box[0]
+
+
+# ---- public market data for the MCP server: history, profile, news, symbol search ----
+# Each result carries `fetched_at` and `source_url`. Errors other than "nothing found" propagate
+# so the MCP server can tell "unknown symbol" from "source down".
+
+HISTORY_PERIODS = ("1mo", "3mo", "6mo", "1y", "5y")
+PROFILE_SUMMARY_MAX = 600
+NEWS_TITLE_MAX = 200
+QUOTE_PAGE = "https://finance.yahoo.com/quote/{}"
+
+
+@dataclass(frozen=True)
+class PriceHistory:
+    symbol: str
+    currency: str | None
+    points: list[tuple[date, Decimal]]  # daily closes, oldest first
+    fetched_at: datetime
+    source_url: str
+
+
+@dataclass(frozen=True)
+class CompanyProfile:
+    symbol: str
+    name: str
+    sector: str | None
+    industry: str | None
+    country: str | None
+    website: str | None
+    summary: str | None
+    fetched_at: datetime
+    source_url: str
+
+
+@dataclass(frozen=True)
+class NewsItem:
+    title: str
+    publisher: str | None
+    published_at: datetime | None
+    url: str
+    fetched_at: datetime
+    source_url: str
+
+
+@dataclass(frozen=True)
+class SymbolMatch:
+    symbol: str
+    name: str | None
+    exchange: str | None
+    type: str | None
+
+
+def _text(value: Any, max_len: int | None = None) -> str | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    return value.strip()[:max_len]
+
+
+def price_history(symbol: str, period: str) -> PriceHistory | None:
+    """Daily closes for `period`; None for an unknown symbol or an empty series."""
+    import yfinance as yf
+
+    sym = normalize_symbol(symbol)
+    if sym is None or period not in HISTORY_PERIODS:
+        return None
+    frame = _with_timeout(lambda: yf.Ticker(sym).history(period=period, interval="1d"))
+    points: list[tuple[date, Decimal]] = []
+    for index, value in frame["Close"].items():
+        price = _to_decimal(value)
+        if price is not None and price > 0:
+            points.append((index.date(), quantize(price)))  # type: ignore[attr-defined]
+    if not points:
+        return None
+    currency = _with_timeout(lambda: yf.Ticker(sym).fast_info["currency"])
+    return PriceHistory(
+        sym,
+        str(currency).upper() if currency else None,
+        points,
+        datetime.now(UTC),
+        QUOTE_PAGE.format(sym) + "/history",
+    )
+
+
+def company_profile(symbol: str) -> CompanyProfile | None:
+    """Name, sector, industry, country, website and a short description; None when unknown."""
+    import yfinance as yf
+
+    sym = normalize_symbol(symbol)
+    if sym is None:
+        return None
+    info = _with_timeout(lambda: dict(yf.Ticker(sym).info or {}))
+    name = _text(info.get("longName")) or _text(info.get("shortName"))
+    if name is None:
+        return None
+    return CompanyProfile(
+        sym,
+        name,
+        _text(info.get("sector")),
+        _text(info.get("industry")),
+        _text(info.get("country")),
+        _text(info.get("website")),
+        _text(info.get("longBusinessSummary"), PROFILE_SUMMARY_MAX),
+        datetime.now(UTC),
+        QUOTE_PAGE.format(sym) + "/profile",
+    )
+
+
+def _published(value: Any) -> datetime | None:
+    try:
+        if isinstance(value, int | float):
+            return datetime.fromtimestamp(value, UTC)
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def _news_item(raw: dict[str, Any], symbol: str, fetched: datetime) -> NewsItem | None:
+    """One yfinance news entry (current `content` envelope or the legacy flat shape); None when
+    it is about other companies only, has no title or has no http(s) link."""
+    content = raw["content"] if isinstance(raw.get("content"), dict) else raw
+    finance = content.get("finance")
+    stock_tickers = finance.get("stockTickers") if isinstance(finance, dict) else None
+    related = {t.get("symbol") for t in stock_tickers or [] if isinstance(t, dict)}
+    related |= set(content.get("relatedTickers") or [])
+    title = _text(content.get("title"), NEWS_TITLE_MAX)
+    url = None
+    for key in ("canonicalUrl", "clickThroughUrl"):
+        link = content.get(key)
+        if isinstance(link, dict) and link.get("url"):
+            url = link["url"]
+            break
+    url = url or content.get("link")
+    if symbol not in related or title is None:
+        return None
+    if not (isinstance(url, str) and url.startswith(("https://", "http://"))):
+        return None
+    provider = content.get("provider")
+    publisher = (
+        provider.get("displayName") if isinstance(provider, dict) else None
+    ) or content.get("publisher")
+    return NewsItem(
+        title,
+        _text(publisher),
+        _published(content.get("pubDate") or content.get("providerPublishTime")),
+        url,
+        fetched,
+        QUOTE_PAGE.format(symbol) + "/news",
+    )
+
+
+def ticker_news(symbol: str, limit: int = 5) -> list[NewsItem]:
+    """Newest news about the ticker; items whose related tickers lack it are dropped, because
+    Yahoo mixes in headlines about unrelated companies."""
+    import yfinance as yf
+
+    sym = normalize_symbol(symbol)
+    if sym is None:
+        return []
+    limit = max(1, min(limit, 8))
+    raw_items = _with_timeout(lambda: list(yf.Ticker(sym).get_news(count=limit * 3) or []))
+    fetched = datetime.now(UTC)
+    items = [
+        item
+        for raw in raw_items
+        if isinstance(raw, dict) and (item := _news_item(raw, sym, fetched)) is not None
+    ]
+    items.sort(key=lambda i: i.published_at or datetime.min.replace(tzinfo=UTC), reverse=True)
+    return items[:limit]
+
+
+def search_symbols(query: str, limit: int = 5) -> list[SymbolMatch]:
+    """Yahoo symbol search, e.g. "Orlen" -> PKN.WA."""
+    import yfinance as yf
+
+    query = query.strip()[:50]
+    if not query:
+        return []
+    limit = max(1, min(limit, 5))
+    raw = _with_timeout(lambda: list(yf.Search(query, max_results=limit).quotes or []))
+    matches: list[SymbolMatch] = []
+    for item in raw:
+        sym = normalize_symbol(str(item.get("symbol") or "")) if isinstance(item, dict) else None
+        if sym is not None:
+            matches.append(
+                SymbolMatch(
+                    sym,
+                    _text(item.get("longname")) or _text(item.get("shortname")),
+                    _text(item.get("exchDisp")) or _text(item.get("exchange")),
+                    _text(item.get("typeDisp")) or _text(item.get("quoteType")),
+                )
+            )
+    return matches[:limit]

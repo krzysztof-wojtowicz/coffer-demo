@@ -45,11 +45,24 @@ class ModelOut(BaseModel):
     thinking: bool
 
 
+class ToolInfoOut(BaseModel):
+    name: str
+    label: str
+
+
+class McpServerOut(BaseModel):
+    name: str
+    status: str  # "available" | "unavailable" | "connecting" (still starting)
+    tools: list[ToolInfoOut]
+
+
 class StatusOut(BaseModel):
     available: bool
     error: str | None  # Polish explanation when not available
     models: list[ModelOut]
     default_model: str | None
+    mcp_servers: list[McpServerOut] = []
+    builtin_tools: list[ToolInfoOut] = []
 
 
 class ChatOut(BaseModel):
@@ -82,6 +95,11 @@ class ToolCallOut(BaseModel):
     created_at: dt.datetime
 
 
+class SourceOut(BaseModel):
+    url: str
+    fetched_at: dt.date
+
+
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -93,6 +111,7 @@ class MessageOut(BaseModel):
     status: str
     created_at: dt.datetime
     tool_calls: list[ToolCallOut] = []
+    sources: list[SourceOut] = []  # internet pages the answer used
 
 
 class ChatDetailOut(ChatOut):
@@ -125,6 +144,13 @@ class ToolStatOut(BaseModel):
     failures: int
 
 
+class ServerStatOut(BaseModel):
+    name: str
+    calls: int
+    failed: int
+    blocked: int
+
+
 class UsageOut(BaseModel):
     llm_calls: int
     prompt_tokens: int
@@ -134,6 +160,7 @@ class UsageOut(BaseModel):
     tokens_per_second: PctStr | None
     models: list[str]
     tools: list[ToolStatOut]
+    servers: list[ServerStatOut]
 
 
 class AdvancedOut(BaseModel):

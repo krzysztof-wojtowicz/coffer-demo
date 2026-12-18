@@ -181,3 +181,237 @@ def test_yahoo_style_symbols_still_work(fake_yf):
     fake_yf.prices["^GSPC"] = {"lastPrice": 1.0, "previousClose": 1.0, "currency": "USD"}
     service.get_quotes(["PKO.WA", "^GSPC", "BTC-USD", "USDPLN=X"])
     assert fake_yf.quote_calls == ["PKO.WA", "^GSPC", "BTC-USD", "USDPLN=X"]
+
+
+# --- MCP market data server (add-advisor-mcp) ---
+
+import asyncio  # noqa: E402
+import json  # noqa: E402
+import sys  # noqa: E402
+
+import pandas as pd  # noqa: E402
+import yfinance  # noqa: E402
+
+NEWS_ENVELOPE = [
+    {
+        "id": "1",
+        "content": {
+            "title": "ORLEN publikuje wyniki",
+            "provider": {"displayName": "Bankier"},
+            "pubDate": "2026-12-01T10:00:00Z",
+            "canonicalUrl": {"url": "https://news.example.test/orlen"},
+            "finance": {"stockTickers": [{"symbol": "PKN.WA"}, {"symbol": "ORLEN.WA"}]},
+        },
+    },
+    {
+        "id": "2",
+        "content": {
+            "title": "Carlyle buys something unrelated",
+            "provider": {"displayName": "Reuters"},
+            "pubDate": "2026-12-02T10:00:00Z",
+            "canonicalUrl": {"url": "https://news.example.test/carlyle"},
+            "finance": {"stockTickers": [{"symbol": "CG"}]},
+        },
+    },
+]
+
+
+class _RichTicker:
+    """Replaces yfinance.Ticker: quotes come from the shared FakeYF, the rest from here."""
+
+    news_items: list = NEWS_ENVELOPE
+    info_data: dict = {
+        "longName": "Orlen S.A.",
+        "sector": "Energy",
+        "industry": "Oil & Gas Refining",
+        "country": "Poland",
+        "website": "https://www.orlen.pl",
+        "longBusinessSummary": "x" * 2000,
+    }
+
+    def __init__(self, symbol, fake):
+        self.symbol, self._fake = symbol, fake
+
+    @property
+    def fast_info(self):
+        return self._fake.ticker(self.symbol).fast_info
+
+    def get_news(self, count=10, tab="news"):
+        return list(self.news_items)[:count]
+
+    @property
+    def news(self):
+        return list(self.news_items)
+
+    def history(self, period="1y", interval="1d", **kw):
+        idx = pd.date_range("2026-11-01", periods=4, freq="D")
+        return pd.DataFrame({"Close": [100.0, 90.5, 120.25, 110.0]}, index=idx)
+
+    @property
+    def info(self):
+        return dict(self.info_data)
+
+    def get_info(self):
+        return dict(self.info_data)
+
+
+class _FakeSearch:
+    def __init__(self, query, *a, **kw):
+        self.quotes = [
+            {"symbol": "PKN.WA", "shortname": "ORLEN", "exchDisp": "Warsaw", "quoteType": "EQUITY"}
+        ]
+        self.news = []
+
+
+@pytest.fixture
+def rich_yf(fake_yf, monkeypatch):
+    fake_yf.prices["PKN.WA"] = {"lastPrice": 80.5, "previousClose": 80.0, "currency": "PLN"}
+    monkeypatch.setattr(yfinance, "Ticker", lambda s: _RichTicker(s, fake_yf))
+    monkeypatch.setattr(yfinance, "Search", _FakeSearch)
+    return fake_yf
+
+
+def _items(result):
+    if isinstance(result, dict):
+        result = result.get("items") or result.get("news") or []
+    return list(result)
+
+
+def _field(item, *names):
+    for n in names:
+        if isinstance(item, dict) and n in item:
+            return item[n]
+        if hasattr(item, n):
+            return getattr(item, n)
+    raise AssertionError(f"none of {names} in {item!r}")
+
+
+def test_news_keeps_only_items_related_to_the_symbol(rich_yf):
+    items = _items(service.ticker_news("PKN.WA", 8))
+    assert [_field(i, "title") for i in items] == ["ORLEN publikuje wyniki"]
+    assert _field(items[0], "url", "link") == "https://news.example.test/orlen"
+
+
+def test_news_without_related_items_is_empty(rich_yf):
+    assert _items(service.ticker_news("AAPL", 8)) == []
+
+
+def test_search_symbols_then_quote_at_service_level(rich_yf):
+    matches = service.search_symbols("Orlen")
+    assert _field(matches[0], "symbol") == "PKN.WA"
+    quote = service.get_quotes([_field(matches[0], "symbol")])["PKN.WA"]
+    assert quote.price == Decimal("80.50") and quote.currency == "PLN"
+
+
+def _server():
+    from coffer.market import mcp_server
+
+    for value in vars(mcp_server).values():
+        if type(value).__name__ == "FastMCP":
+            return value
+    raise AssertionError("coffer.market.mcp_server defines no FastMCP instance")
+
+
+def _text(blocks) -> str:
+    if isinstance(blocks, tuple):
+        blocks = blocks[0]
+    return "".join(getattr(b, "text", "") for b in blocks)
+
+
+def _call(name, args) -> dict:
+    """Tool result as a dict; a tool error (FastMCP ToolError, `isError` on the wire) as
+    {"error": text}."""
+    from mcp.server.fastmcp.exceptions import ToolError
+
+    try:
+        out = asyncio.run(_server().call_tool(name, args))
+    except ToolError as exc:
+        return {"error": str(exc)}
+    return json.loads(_text(out))
+
+
+def test_server_offers_the_six_market_tools(rich_yf):
+    tools = asyncio.run(_server().list_tools())
+    assert {t.name for t in tools} == {
+        "get_quote",
+        "price_stats",
+        "company_profile",
+        "ticker_news",
+        "search_symbol",
+        "fx_rate",
+    }
+
+
+def test_unknown_symbol_is_an_error_result_not_an_exception(rich_yf):
+    result = _call("get_quote", {"symbol": "NOPE"})
+    assert "Nie znaleziono symbolu" in json.dumps(result, ensure_ascii=False)
+
+
+def test_quote_tool_has_decimal_strings_date_and_source(rich_yf):
+    result = _call("get_quote", {"symbol": "PKN.WA"})
+    assert str(result.get("price")) == "80.50"
+    assert isinstance(result["price"], str)
+    assert result["fetched_at"] and result["source_url"].startswith("https://")
+
+
+def test_symbol_search_then_quote_through_the_tools(rich_yf):
+    found = _call("search_symbol", {"query": "Orlen"})
+    symbols = [m["symbol"] for m in found.get("matches") or found.get("results") or found["items"]]
+    assert symbols[0] == "PKN.WA"
+    assert _call("get_quote", {"symbol": symbols[0]})["price"] == "80.50"
+
+
+def test_price_stats_tool_strings(rich_yf):
+    result = _call("price_stats", {"symbol": "PKN.WA", "period": "1mo"})
+    assert result["last"] == "110.00" or Decimal(result["last"]) == Decimal("110")
+    assert Decimal(result["change_pct"]) == Decimal("10.00")
+    assert Decimal(result["min"]) == Decimal("90.5") and Decimal(result["max"]) == Decimal("120.25")
+    assert result["fetched_at"] and result["source_url"]
+
+
+def test_price_stats_rejects_unknown_period(rich_yf):
+    result = _call("price_stats", {"symbol": "PKN.WA", "period": "10y"})
+    assert "error" in json.dumps(result).lower() or "błąd" in json.dumps(result).lower()
+
+
+def test_profile_description_is_cut_to_600_chars(rich_yf):
+    result = _call("company_profile", {"symbol": "PKN.WA"})
+    assert result["name"] == "Orlen S.A." and result["sector"] == "Energy"
+    assert len(result["description"]) <= 600
+
+
+def test_news_tool_filters_and_has_publisher_date_url(rich_yf):
+    result = _call("ticker_news", {"symbol": "PKN.WA", "limit": 8})
+    items = result.get("items") or result.get("news") or []
+    assert [i["title"] for i in items] == ["ORLEN publikuje wyniki"]
+    assert items[0]["publisher"] == "Bankier" and items[0]["url"].startswith("https://")
+    assert items[0].get("date") or items[0].get("published_at")
+
+
+def test_malformed_symbol_is_refused_without_network(rich_yf):
+    _call("get_quote", {"symbol": "../../etc"})
+    assert rich_yf.quote_calls == []
+
+
+def test_standalone_server_over_stdio_lists_and_calls_tools():
+    """A real MCP client talks to `python -m coffer.market.mcp_server` (no network used)."""
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
+    params = StdioServerParameters(command=sys.executable, args=["-m", "coffer.market.mcp_server"])
+
+    async def run():
+        async with stdio_client(params) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                names = {t.name for t in (await session.list_tools()).tools}
+                res = await session.call_tool("get_quote", {"symbol": "AA PL"})  # invalid: local
+                return names, res
+
+    names, res = asyncio.run(asyncio.wait_for(run(), 60))
+    assert {"get_quote", "ticker_news", "search_symbol", "fx_rate"} <= names
+    assert (
+        "error" in _text(res.content).lower()
+        or res.isError
+        or "Nie znaleziono" in _text(res.content)
+    )

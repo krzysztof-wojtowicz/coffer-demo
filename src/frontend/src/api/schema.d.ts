@@ -929,6 +929,15 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** McpServerOut */
+        McpServerOut: {
+            /** Name */
+            name: string;
+            /** Status */
+            status: string;
+            /** Tools */
+            tools: components["schemas"]["ToolInfoOut"][];
+        };
         /** MessageOut */
         MessageOut: {
             /** Id */
@@ -953,6 +962,11 @@ export interface components {
              * @default []
              */
             tool_calls: components["schemas"]["ToolCallOut"][];
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["SourceOut"][];
         };
         /** ModelOut */
         ModelOut: {
@@ -1195,6 +1209,27 @@ export interface components {
             /** Thinking */
             thinking?: boolean | null;
         };
+        /** ServerStatOut */
+        ServerStatOut: {
+            /** Name */
+            name: string;
+            /** Calls */
+            calls: number;
+            /** Failed */
+            failed: number;
+            /** Blocked */
+            blocked: number;
+        };
+        /** SourceOut */
+        SourceOut: {
+            /** Url */
+            url: string;
+            /**
+             * Fetched At
+             * Format: date
+             */
+            fetched_at: string;
+        };
         /** StatusOut */
         StatusOut: {
             /** Available */
@@ -1205,6 +1240,16 @@ export interface components {
             models: components["schemas"]["ModelOut"][];
             /** Default Model */
             default_model: string | null;
+            /**
+             * Mcp Servers
+             * @default []
+             */
+            mcp_servers: components["schemas"]["McpServerOut"][];
+            /**
+             * Builtin Tools
+             * @default []
+             */
+            builtin_tools: components["schemas"]["ToolInfoOut"][];
         };
         /** TargetOut */
         TargetOut: {
@@ -1258,6 +1303,13 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+        };
+        /** ToolInfoOut */
+        ToolInfoOut: {
+            /** Name */
+            name: string;
+            /** Label */
+            label: string;
         };
         /** ToolStatOut */
         ToolStatOut: {
@@ -1361,6 +1413,8 @@ export interface components {
             models: string[];
             /** Tools */
             tools: components["schemas"]["ToolStatOut"][];
+            /** Servers */
+            servers: components["schemas"]["ServerStatOut"][];
         };
         /** UserOut */
         UserOut: {

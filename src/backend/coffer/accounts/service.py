@@ -67,6 +67,12 @@ def check_password_policy(password: str, email: str) -> None:
         raise WeakPassword(problems)
 
 
+def identity(db: Session, user_id: int) -> tuple[str, str] | None:
+    """(e-mail, display name) of a user; the advisor's privacy guard keeps both off the web."""
+    row = db.execute(select(User.email, User.display_name).where(User.id == user_id)).first()
+    return None if row is None else (row[0], row[1])
+
+
 def _find_user(db: Session, email: str) -> User | None:
     return db.scalar(select(User).where(func.lower(User.email) == normalize_email(email)))
 

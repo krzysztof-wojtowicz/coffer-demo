@@ -15,6 +15,7 @@ dependencies = [
     "python-multipart",
     "yfinance",
     "tzdata>=2026.6",
+    "mcp<2",
 ]
 
 [dependency-groups]
@@ -30,7 +31,10 @@ packages = ["coffer"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
-markers = ["ollama: needs a running Ollama server (skipped when unreachable)"]
+markers = [
+  "ollama: needs a running Ollama server (skipped when unreachable)",
+  "internet: needs the internet (skipped when offline)",
+]
 
 [tool.ruff]
 line-length = 100
