@@ -56,8 +56,38 @@ function Overview({ data }: { data: ChatAdvanced }) {
           </table>
         )}
       </Card>
+      {(u.servers?.length ?? 0) > 0 && (
+        <Card title={t.servers}>
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs text-muted">
+              <tr>
+                <th>{t.server}</th>
+                <th>{t.calls}</th>
+                <th>{t.failures}</th>
+                <th>{t.blocked}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {u.servers.map((x) => (
+                <tr key={x.name}>
+                  <td className="font-mono">{x.name}</td>
+                  <td>{x.calls}</td>
+                  <td>{x.failed}</td>
+                  <td>{x.blocked}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
     </div>
   )
+}
+
+// The guard answers {error, reason}; fall back to error when no reason is given.
+const blockReason = (r: unknown) => {
+  const o = (r ?? {}) as { reason?: string; error?: string }
+  return o.reason ?? o.error ?? ''
 }
 
 function Timeline({ data }: { data: ChatAdvanced }) {
@@ -78,8 +108,20 @@ function Timeline({ data }: { data: ChatAdvanced }) {
             .filter((tc) => tc.llm_call_id === c.id)
             .map((tc) => (
               <div key={tc.id} className="ml-6 rounded bg-surface-2 p-2 text-sm">
-                <span className={tc.status === 'error' ? 'text-negative' : 'text-positive'}>{tc.status === 'error' ? '✗' : '✓'}</span>{' '}
+                <span
+                  className={tc.status === 'ok' ? 'text-positive' : tc.status === 'blocked' ? 'text-warning' : 'text-negative'}
+                  aria-label={tc.status === 'blocked' ? pl.advisor.toolBlocked : undefined}
+                >
+                  {tc.status === 'ok' ? '✓' : tc.status === 'blocked' ? '🛡' : '✗'}
+                </span>{' '}
                 {t.toolCall}: <span className="font-mono">{tc.name}</span>{' '}
+                {tc.status === 'blocked' && (
+                  <>
+                    <span className="text-warning">{pl.advisor.toolBlocked}</span>{' '}
+                    <span className="font-mono text-xs text-muted">{JSON.stringify(tc.args)}</span>{' '}
+                    <span className="text-xs">{blockReason(tc.result)}</span>{' '}
+                  </>
+                )}
                 {tc.duration_ms != null && <span className="font-mono text-xs text-muted">{pl.advisor.ms.replace('{n}', String(tc.duration_ms))}</span>}
               </div>
             ))}

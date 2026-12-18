@@ -1,0 +1,39 @@
+{
+  "servers": [
+    {
+      "name": "stockatoo-market",
+      "enabled": true,
+      "network": true,
+      "command": "{python}",
+      "args": ["-m", "coffer.market.mcp_server"],
+      "tools": {
+        "get_quote": {"label_pl": "Sprawdzam aktualne notowanie"},
+        "price_stats": {"label_pl": "Liczę zmianę ceny w okresie"},
+        "company_profile": {"label_pl": "Sprawdzam profil spółki"},
+        "ticker_news": {"label_pl": "Szukam wiadomości o spółce"},
+        "search_symbol": {"label_pl": "Szukam symbolu giełdowego"},
+        "fx_rate": {"label_pl": "Sprawdzam kurs waluty"}
+      }
+    },
+    {
+      "name": "fetch",
+      "enabled": true,
+      "network": true,
+      "command": "uvx",
+      "args": ["mcp-server-fetch@2026.12.11"],
+      "tools": {
+        "fetch": {"label_pl": "Czytam stronę internetową", "max_result_chars": 6000}
+      }
+    },
+    {
+      "name": "search",
+      "enabled": false,
+      "network": true,
+      "command": "uvx",
+      "args": ["duckduckgo-mcp-server@0.7.0"],
+      "tools": {
+        "search": {"label_pl": "Szukam w internecie", "max_result_chars": 4000}
+      }
+    }
+  ]
+}

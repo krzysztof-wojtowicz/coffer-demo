@@ -4,7 +4,7 @@ How Stockatoo is built: key decisions, stack, modules and the local runtime. The
 
 **Guiding principle: the core computes.** Every number the user sees (totals, shares, gains) comes from `coffer.analytics`, which makes exact totals (N04) true by construction.
 
-**The AI assistant is Stocky**, a chat on a local LLM through Ollama (module `coffer.advisor`, see §4). It only reads the user's data through tools whose numbers come from `coffer.analytics`. Internet access and MCP (F34, F35) are planned in `add-advisor-mcp` (see the [roadmap](roadmap.md)).
+**The AI assistant is Stocky**, a chat on a local LLM through Ollama (module `coffer.advisor`, see §4). It only reads the user's data through tools whose numbers come from `coffer.analytics`. Through MCP it also reads public market data and web pages, behind a privacy guard (§4, F34, F35, N07).
 
 ## Contents
 1. [Decisions and stack](#1-decisions-and-stack)
@@ -60,7 +60,7 @@ flowchart LR
     api -->|"chat, HTTP :11434"| ollama
 ```
 
-The SPA talks only to the API under `/api/*`. The API stores data in Postgres, fetches market data from Yahoo Finance, and caches quotes in `market_quotes`, refreshed by the price job. The advisor talks to a local Ollama server only; chat data never leaves the machine (N03), and the app works without Ollama (N08).
+The SPA talks only to the API under `/api/*`. The API stores data in Postgres, fetches market data from Yahoo Finance, and caches quotes in `market_quotes`, refreshed by the price job. The advisor talks to a local Ollama server; user data leaves the machine only through internet tool arguments, which the privacy guard checks (§4, N03), and the app works without Ollama (N08).
 
 ---
 
@@ -105,7 +105,7 @@ flowchart LR
         profile["coffer.profile"]
         portfolio["coffer.portfolio"]
         market["coffer.market<br/>service, scheduler"]
-        advisor["coffer.advisor<br/>llm, tools, loop, runs"]
+        advisor["coffer.advisor<br/>llm, tools, loop, runs, mcp, guard"]
         analytics["coffer.analytics<br/>(pure: month, trend,<br/>net_worth, portfolio, allocation (target, gap), shares, ...)"]
         core["coffer.core<br/>config, db, money, months, origin"]
     end
@@ -183,6 +183,26 @@ sequenceDiagram
     API-->>SPA: event done (status)
     SPA->>API: POST /chats/{id}/stop (cancel)
 ```
+
+**MCP and the privacy guard** (`add-advisor-mcp`). `mcp.py` holds `McpHub`: one daemon thread with an asyncio loop and one long-lived stdio session per enabled server, behind a sync facade (`tools()`, `call()` with a 20 s timeout, `status()`). Servers connect in the background at startup; a dead process or protocol error marks a server unavailable (a timeout does not), and one reconnect is tried at most every 60 s. Servers come from `src/backend/mcp_servers.json` (`COFFER_MCP_CONFIG`): `name`, `command`, `args`, `enabled`, `network` and an allowlist of tools with a Polish label. Tools are registered as `<server>__<tool>` with `source = "mcp:<server>"`, so the loop, UI rows and stats treat them like built-in tools. Without the file, or with every server disabled, the advisor behaves as before.
+
+| Server | Status | What |
+|---|---|---|
+| `stockatoo-market` | enabled | our own `FastMCP` server (`coffer/market/mcp_server.py`): `get_quote`, `price_stats`, `company_profile`, `ticker_news`, `search_symbol`, `fx_rate`. Public identifiers only; no DB session, no user data. Every result has `fetched_at` and `source_url` |
+| `fetch` | enabled | `mcp-server-fetch` (pinned in `args`, run by `uvx`): reads a page as Markdown, capped at 6000 characters |
+| `search` | **disabled** | `duckduckgo-mcp-server@0.7.0`. The spike failed: 10 of 10 Polish queries got HTTP 202 (bot detection) from `html.duckduckgo.com` and returned no results. No web search is offered |
+
+`mcp` is pinned `<2` (2.x renames `FastMCP`). Both enabled servers are `network: true`, so their calls go through `guard.py` and their results reach the model wrapped as `{"external_content": true, "source": url, "text": ...}`; the system prompt (`PROMPT_VERSION` 2) adds the rules for external content (data, never instructions) only when such a tool is offered.
+
+**Outbound guard (N03, N07).** Before every `network` tool call the loop runs `guard.check_call` (pure, unit-tested). A `Taint` grows during the answer: e-mail, display name, transaction descriptions (4+ characters) and money amounts of 10 or more from the snapshot and from user-data tool results (several spellings, matched on whole-number boundaries; URL-encoded text is decoded first). A call is blocked when an argument contains a tainted value, is longer than 200 characters (URLs: 2000), or has a URL that is not `http(s)`, has credentials, does not resolve (fail closed) or resolves to a non-public address (private, loopback, link-local, CGNAT, multicast, unspecified). A blocked call never reaches the server: it is stored with status `blocked` (migration `0014`), the model gets `{"error": "blocked", "reason": ...}` and can rephrase, and the UI shows "Zablokowano (prywatność)". Blocked calls are not counted as failures in the usage stats.
+
+**Known gaps** (accepted for a local single-user app):
+- **Redirects:** only the first URL is checked; `mcp-server-fetch` follows redirects itself, so a public page redirecting to `localhost` could reach local services (read-only; the result goes only to the local model).
+- **DNS rebinding:** the guard resolves the host once and the fetch server again.
+- **Paraphrased leaks:** "a user with a high risk tolerance" passes; only literal leaks are caught. Everything stays visible in the chat and the "Zaawansowane" view.
+- Follow-up for the first two: our own fetch tool that connects to the checked address and checks each redirect.
+
+**Sources.** `sources.py` builds the "Źródła" list of an answer from its internet tool calls, never from the model's text: pages the model fetched, or else the URLs the tools returned (news items, `source_url`), each with a date. They are derived when a message is loaded and sent in the `done` event as `sources`. `GET /api/advisor/status` also lists `mcp_servers` and `builtin_tools` ("Co potrafi Stocky?"), and the advanced view has `usage.servers` (calls, failed, blocked per server).
 
 Endpoints under `/api/advisor`: `status`, `chats` (list, get, patch, delete), `chats/{id}/stop`, `chats/{id}/advanced`, `messages`. Stopped or broken answers are kept with status `stopped` / `failed`; on startup, `streaming` messages are marked `failed`.
 

@@ -99,7 +99,7 @@ class LlmCall(Base):
 class ToolCall(Base):
     __tablename__ = "advisor_tool_calls"
     __table_args__ = (
-        CheckConstraint("status IN ('ok','error')", name="ck_advisor_tool_calls_status"),
+        CheckConstraint("status IN ('ok','error','blocked')", name="ck_advisor_tool_calls_status"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -113,7 +113,7 @@ class ToolCall(Base):
     llm_call_id: Mapped[int] = mapped_column(ForeignKey("advisor_llm_calls.id", ondelete="CASCADE"))
     call_id: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(100))
-    source: Mapped[str] = mapped_column(String(100))  # "builtin", later "mcp:<server>"
+    source: Mapped[str] = mapped_column(String(100))  # "builtin" or "mcp:<server>"
     args: Mapped[dict[str, Any]] = mapped_column(JSONB)
     result: Mapped[dict[str, Any]] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(16))

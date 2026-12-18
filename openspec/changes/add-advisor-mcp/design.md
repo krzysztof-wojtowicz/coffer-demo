@@ -73,6 +73,8 @@ The server opens no DB session for user data. It may use the shared quote cache,
 - **`fetch`**: the official `mcp-server-fetch`, run with `uvx`. Allowed tool: `fetch`, with `max_length` capped at 6000. It returns the page as Markdown.
 - **Web search**: a candidate is `duckduckgo-mcp-server`, run with `uvx`. Task 1.1 is a spike: check that it installs, works without a key, returns useful Polish results and does not trip rate limits within a demo session. If it fails, the entry stays `enabled: false`, and the "Web search" requirement says no search tool is offered.
 
+**Spike outcome (2026-12-11): web search is not enabled.** `duckduckgo-mcp-server@0.7.0` installs through `uvx` without a key, but every one of 10 Polish queries in a row got HTTP 202 from `html.duckduckgo.com` (bot detection) and the server returned "No results were found". The entry stays in `mcp_servers.json` with `enabled: false`; only news plus `fetch` remain. `mcp-server-fetch@2026.12.11` works (tested on a public page) and is pinned. The `mcp` SDK is pinned to `<2`, because 2.x renamed `FastMCP` to `MCPServer`.
+
 ### D5. Outbound guard
 `coffer/advisor/guard.py` is pure:
 - `check_args(args, taint: Taint, network: bool) -> Verdict(ok | blocked, reason)`
@@ -113,16 +115,27 @@ Migration `0014_advisor_blocked` replaces the CHECK on `advisor_tool_calls.statu
 
 ### D9. API and UI
 - `GET /api/advisor/status` gains `mcp_servers: [{name, status, tools: [{name, label}]}]` and `builtin_tools: [{name, label}]`. They feed "Co potrafi Stocky?", a popover next to the model picker.
-- `GET /api/advisor/chats/{id}/advanced` gains `servers: [{name, calls, failed, blocked}]`, computed in `analytics.usage.chat_usage`.
+- `GET /api/advisor/chats/{id}/advanced` gains `usage.servers: [{name, calls, failed, blocked}]`, computed in `analytics.usage.chat_usage`.
 - `ToolCallRow` gets:
   - an "MCP · <server>" badge
   - a "Zablokowano (prywatność)" state with a shield icon and the reason
 - New `Sources` component.
 - The news preset is shown when `stockatoo-market` is available.
 
+## Implementation notes
+
+Decisions made while building, which refine the design above:
+- `stockatoo-market` is configured `network: true`: the guard checks its arguments and its news is wrapped as external content.
+- `check_url` fails closed: a host that does not resolve is blocked.
+- A timed-out call does not mark its server unavailable; a dead process or a protocol error does.
+- A blocked call is not counted as a tool failure; `failed` counts only `error`.
+- `mcp` is pinned `<2`, because 2.x renames `FastMCP` to `MCPServer`.
+- MCP tools are registered as `<server>__<tool>`; `PROMPT_VERSION` is `2`, and the external-content rules are added only when a network tool is offered.
+
 ## Risks / Trade-offs
 
 - **[yfinance breaks or rate-limits]** → Every call goes through `_with_timeout` and returns an error result, and the existing rate-limit handling is reused. The chat keeps working without it.
+- **[DNS rebinding]** → The guard resolves the host once, and the fetch server resolves it again, so a hostile DNS server could answer differently the second time. Accepted for a local single-user app; the same follow-up (our own fetch tool that connects to the checked address) would close it.
 - **[Redirects to local addresses inside `mcp-server-fetch`]** → We check only the first URL. The fetch server runs on the same machine, so a public page that redirects to `localhost` could reach local services read-only. Mitigation: pinned server version, and the result goes only to the local model. A follow-up could replace it with our own fetch tool that checks every redirect. The gap is written down in `docs/architecture.md`.
 - **[Paraphrased leaks get through the guard]** → Accepted and documented. Everything stays visible in the chat and the raw view.
 - **[False positives]** → A query containing an amount like "2026" can match a tainted year-like amount. Amounts are matched on whole-number boundaries and only from 10 upward, and the model gets the reason and can rephrase.

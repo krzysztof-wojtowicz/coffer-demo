@@ -46,6 +46,7 @@ const advanced = {
     tokens_per_second: '20.0',
     models: ['qwen3:8b', 'qwen3.5:9b'],
     tools: [{ name: 'calculate', source: 'builtin', calls: 1, failures: 0 }],
+    servers: [],
   },
   llm_calls: [call(1, 1, 'qwen3:8b', 100, 10, 1000), call(2, 2, 'qwen3.5:9b', 150, 20, 2000)],
   tool_calls: [
@@ -159,5 +160,54 @@ describe('AdvancedView', () => {
     renderView()
     const back = await screen.findByRole('link', { name: 'Wróć do czatu' })
     expect(back.getAttribute('href')).toBe('/doradca/5')
+  })
+  it('Stats with MCP calls: lists each server with calls, failures and blocked calls', async () => {
+    h.handler = () =>
+      json({
+        ...advanced,
+        usage: {
+          ...advanced.usage,
+          servers: [
+            { name: 'stockatoo-market', calls: 3, failed: 0, blocked: 0 },
+            { name: 'fetch', calls: 1, failed: 0, blocked: 1 },
+          ],
+        },
+      })
+    renderView()
+    const market = (await screen.findByText('stockatoo-market')).closest('tr')!
+    expect(within(market).getAllByRole('cell').map((c) => c.textContent)).toEqual(['stockatoo-market', '3', '0', '0'])
+    const fetchRow = screen.getByText('fetch').closest('tr')!
+    expect(within(fetchRow).getAllByRole('cell').map((c) => c.textContent)).toEqual(['fetch', '1', '0', '1'])
+  })
+
+  it('timeline shows a blocked call with its arguments and reason', async () => {
+    h.handler = () =>
+      json({
+        ...advanced,
+        usage: { ...advanced.usage, servers: [{ name: 'fetch', calls: 1, failed: 0, blocked: 1 }] },
+        tool_calls: [
+          {
+            ...advanced.tool_calls[0],
+            name: 'fetch__fetch',
+            label: 'Czytam stronę internetową',
+            source: 'mcp:fetch',
+            args: { url: 'http://192.168.1.1/' },
+            result: { error: 'Adres sieci lokalnej' },
+            status: 'blocked',
+          },
+        ],
+      })
+    renderView()
+    await userEvent.click(await screen.findByRole('tab', { name: 'Oś czasu' }))
+    const text = screen.getAllByRole('listitem')[0].textContent!
+    expect(text).toContain('http://192.168.1.1/')
+    expect(text).toContain('Adres sieci lokalnej')
+  })
+
+  it('without MCP calls the overview still renders', async () => {
+    h.handler = () => json({ ...advanced, usage: { ...advanced.usage, servers: [] } })
+    renderView()
+    expect(await screen.findByText('Wywołania LLM')).toBeTruthy()
+    expect(screen.queryByText('stockatoo-market')).toBeNull()
   })
 })

@@ -49,6 +49,8 @@ class Tool:
     params: type[BaseModel]
     run: Callable[[ToolContext, Any], dict[str, Any]]
     source: str = "builtin"
+    network: bool = False  # reaches the internet: the privacy guard checks its arguments
+    json_schema: dict[str, Any] | None = None  # MCP tools bring their own schema
 
     def schema(self) -> dict[str, Any]:
         return {
@@ -56,14 +58,14 @@ class Tool:
             "function": {
                 "name": self.name,
                 "description": self.description,
-                "parameters": self.params.model_json_schema(),
+                "parameters": self.json_schema or self.params.model_json_schema(),
             },
         }
 
 
 @dataclass(frozen=True)
 class ToolOutcome:
-    status: str  # "ok" | "error"
+    status: str  # "ok" | "error" | "blocked"
     result: dict[str, Any]
     duration_ms: int
 

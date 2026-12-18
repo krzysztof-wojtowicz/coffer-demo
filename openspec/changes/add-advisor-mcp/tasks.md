@@ -12,13 +12,13 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
 
 ## 1. Spike and setup (I-BE)
 
-- [ ] 1.1 I-BE: spike (at most half a day) to try the candidate web-search MCP server (`duckduckgo-mcp-server` with `uvx`). Check:
+- [x] 1.1 I-BE: spike (at most half a day) to try the candidate web-search MCP server (`duckduckgo-mcp-server` with `uvx`). Check:
   - it installs with no key
   - Polish queries return useful results
   - 10 queries in a row don't get rate-limited
 
   Record the result and the pinned version in design D4, and set `enabled` for it in `mcp_servers.json`. Verify: a short note in design.md with the outcome.
-- [ ] 1.2 I-BE: set up MCP:
+- [x] 1.2 I-BE: set up MCP:
   - add the `mcp` dependency (`uv add mcp`)
   - create `src/backend/mcp_servers.json` (D2) with `stockatoo-market`, `fetch` (pinned) and search (as decided in 1.1)
   - add the `COFFER_MCP_CONFIG` setting
@@ -28,13 +28,13 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
 
 ## 2. Market data server (I-BE, T)
 
-- [ ] 2.1 I-BE: add the market functions and the server:
+- [x] 2.1 I-BE: add the market functions and the server:
   - `market.service`: `price_history`, `company_profile`, `ticker_news` (filtered by related tickers), `search_symbols`, all through `_with_timeout`, each result with `fetched_at` and `source_url`
   - the pure `analytics.market.price_stats` (`Decimal`)
   - `coffer/market/mcp_server.py` (FastMCP, stdio) with the six tools of design D3
 
   Verify: `make lint` passes, and `make mcp-market` starts and lists six tools in the MCP Inspector (`npx @modelcontextprotocol/inspector`).
-- [ ] 2.2 T: test:
+- [x] 2.2 T: test:
   - `price_stats` in `tests/analytics/test_analytics.py`
   - in `tests/market/test_market.py`, with yfinance faked: "Unknown symbol", the news filter dropping unrelated items, and "Symbol search then quote" at the service level
   - "Standalone use": an MCP client over stdio lists and calls the tools
@@ -43,8 +43,8 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
 
 ## 3. MCP hub, guard and loop integration (I-BE, T)
 
-- [ ] 3.1 I-BE: write `coffer/advisor/guard.py`: the pure `check_args` with `Taint`, and `check_url` (D5). Verify: `make lint` passes.
-- [ ] 3.2 I-BE: write `coffer/advisor/mcp.py`, `McpHub` (D1): a background loop, long-lived sessions, the allowlist, 20 s timeouts, an unavailable state, and reconnects at most every 60 s. Start and stop it in `coffer/main.py`. Add MCP tools to the registry (D2).
+- [x] 3.1 I-BE: write `coffer/advisor/guard.py`: the pure `check_args` with `Taint`, and `check_url` (D5). Verify: `make lint` passes.
+- [x] 3.2 I-BE: write `coffer/advisor/mcp.py`, `McpHub` (D1): a background loop, long-lived sessions, the allowlist, 20 s timeouts, an unavailable state, and reconnects at most every 60 s. Start and stop it in `coffer/main.py`. Add MCP tools to the registry (D2).
 
   In the loop:
   - build `Taint`, and run the guard before every `network` tool
@@ -55,7 +55,7 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
   Add migration `0014_advisor_blocked` (D8). Extend `GET /api/advisor/status` and the advanced endpoint (D9), and `analytics.usage.chat_usage` with per-server stats. Run `make openapi`.
 
   Verify: `make lint` passes, `alembic upgrade head` → `downgrade 0013` → `upgrade head` succeeds, and `schema.d.ts` contains `mcp_servers`.
-- [ ] 3.3 T: in `tests/advisor/test_advisor.py`, test the guard:
+- [x] 3.3 T: in `tests/advisor/test_advisor.py`, test the guard:
   - "Amount in a search query"
   - "Public query allowed"
   - "Local address" (localhost, 127.0.0.1, 192.168.x, 10.x, 169.254.x, `[::1]`, a hostname resolving to a private address)
@@ -64,7 +64,7 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
   - argument length limits
 
   Verify: tests pass.
-- [ ] 3.4 T: using a fake `FastMCP` server script in `tests/advisor/` and `FakeLLM`, test:
+- [x] 3.4 T: using a fake `FastMCP` server script in `tests/advisor/` and `FakeLLM`, test:
   - "Allowed tools only"
   - "MCP call times out"
   - "MCP badge" (`source` is `mcp:<server>` in the stream and the stored call)
@@ -77,7 +77,7 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
 
 ## 4. Real-server smoke test (I-BE)
 
-- [ ] 4.1 I-BE: add tests marked `internet` and `ollama` (skipped when unavailable). With the real config and `qwen3:8b`:
+- [x] 4.1 I-BE: add tests marked `internet` and `ollama` (skipped when unavailable). With the real config and `qwen3:8b`:
   - "Ile kosztuje teraz akcja Orlenu?" calls `search_symbol` and `get_quote`
   - "Co słychać w wiadomościach o PKN.WA?" calls `ticker_news` and shows sources
 
@@ -85,7 +85,7 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
 
 ## 5. Frontend (I-FE, T)
 
-- [ ] 5.1 I-FE: build the MCP parts of the chat UI (D9):
+- [x] 5.1 I-FE: build the MCP parts of the chat UI (D9):
   - in `ToolCallRow`: the "MCP · <server>" badge and the "Zablokowano (prywatność)" state with the reason
   - the `Sources` component under answers
   - the "Co potrafi Stocky?" popover from `/api/advisor/status`
@@ -94,7 +94,7 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
   - new `pl.advisor` strings
 
   Verify: `make check-web` passes, and in `make dev-web` the news preset shows MCP rows and a "Źródła" list.
-- [ ] 5.2 T: in `features/advisor/*.test.tsx`, test:
+- [x] 5.2 T: in `features/advisor/*.test.tsx`, test:
   - "MCP badge"
   - a blocked row showing "Zablokowano (prywatność)" and the reason
   - "Answer with news" (sources rendered with domain and date)
@@ -107,7 +107,7 @@ Tests use a fake MCP server and fake yfinance responses, never the real internet
 
 ## 6. Docs (D)
 
-- [ ] 6.1 D: update the docs. Verify: `grep -n "mcp" docs/architecture.md docs/development.md` shows the new sections.
+- [x] 6.1 D: update the docs. Verify: `grep -n "mcp" docs/architecture.md docs/development.md` shows the new sections.
   - `docs/architecture.md`: the MCP hub, the servers and the guard in the diagrams
   - `docs/development.md`:
     - `uvx` servers and `make mcp-market`

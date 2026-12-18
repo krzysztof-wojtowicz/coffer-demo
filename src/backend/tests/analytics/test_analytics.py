@@ -1,7 +1,7 @@
 """Pure analytics functions (no DB, no FastAPI): month summary, comparison, net worth,
 portfolio valuation."""
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -948,3 +948,72 @@ def test_chat_usage_empty_has_no_speed():
     u = chat_usage([], [])
     assert (u.llm_calls, u.prompt_tokens, u.completion_tokens) == (0, 0, 0)
     assert u.tokens_per_second is None and u.models == [] and u.tools == []
+
+
+# --- market price statistics (add-advisor-mcp) ---
+
+
+def _pts(values):
+    return [(date(2026, 1, 1) + timedelta(days=i), v) for i, v in enumerate(values)]
+
+
+def _stat(stats, *names):
+    for n in names:
+        if hasattr(stats, n):
+            return getattr(stats, n)
+        if isinstance(stats, dict) and n in stats:
+            return stats[n]
+    raise AssertionError(f"none of {names} in {stats!r}")
+
+
+def test_price_stats_change_min_max_last():
+    from coffer.analytics.market import price_stats
+
+    s = price_stats(_pts([D("100"), D("90.5"), D("120.25"), D("110")]))
+    assert _stat(s, "last") == D("110")
+    assert _stat(s, "min", "minimum") == D("90.5")
+    assert _stat(s, "max", "maximum") == D("120.25")
+    assert _stat(s, "change_pct") == D("10.00")  # (110 - 100) / 100, ROUND_HALF_UP
+
+
+def test_price_stats_rounds_half_up_and_is_decimal():
+    from coffer.analytics.market import price_stats
+
+    s = price_stats(_pts([D("3"), D("3.01")]))  # 0.3333...%
+    assert _stat(s, "change_pct") == D("0.33")
+    for name in (("last",), ("min", "minimum"), ("max", "maximum"), ("change_pct",)):
+        assert isinstance(_stat(s, *name), Decimal)
+
+
+def test_price_stats_negative_change():
+    from coffer.analytics.market import price_stats
+
+    assert _stat(price_stats(_pts([D("200"), D("150")])), "change_pct") == D("-25.00")
+
+
+def test_price_stats_single_point_has_no_change():
+    from coffer.analytics.market import price_stats
+
+    s = price_stats(_pts([D("42")]))
+    assert _stat(s, "last") == _stat(s, "min", "minimum") == _stat(s, "max", "maximum") == D("42")
+    assert _stat(s, "change_pct") in (D("0"), D("0.00"), None)
+
+
+def test_price_stats_empty_series_is_none_or_error():
+    from coffer.analytics.market import price_stats
+
+    try:
+        result = price_stats(_pts([]))
+    except ValueError:
+        return
+    assert result is None
+
+
+@given(st.lists(st.decimals(min_value=D("0.01"), max_value=D("100000"), places=2), min_size=2))
+def test_price_stats_invariants(closes):
+    from coffer.analytics.market import price_stats
+
+    s = price_stats(_pts(closes))
+    lo, hi, last = _stat(s, "min", "minimum"), _stat(s, "max", "maximum"), _stat(s, "last")
+    assert lo == min(closes) and hi == max(closes) and last == closes[-1]
+    assert lo <= last <= hi

@@ -49,6 +49,7 @@ Log in at <http://localhost:5173> with `demo@coffer.local` / `coffer-demo-2026`.
 | `COFFER_OLLAMA_NUM_CTX` | `16384` | context window sent to Ollama (min 2048) |
 | `COFFER_OLLAMA_TIMEOUT_S` | `120` | idle read timeout per LLM call, in seconds |
 | `COFFER_ADVISOR_MAX_TOOL_ROUNDS` | `6` | max LLM and tool rounds per answer |
+| `COFFER_MCP_CONFIG` | `src/backend/mcp_servers.json` | MCP servers of the advisor (see below) |
 
 ### Advisor (Ollama)
 Optional: the app and tests run without it, but the "Doradca" chat needs it.
@@ -58,6 +59,15 @@ Optional: the app and tests run without it, but the "Doradca" chat needs it.
 4. Open "Doradca" in the app. If Ollama is down, the page shows "Stocky jest offline" and saved chats stay readable.
 
 All other advisor tests use a scripted fake LLM. The one test marked `ollama` does a real round trip and is skipped when Ollama is unreachable: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m ollama"`.
+
+### MCP servers (market data, web pages)
+Stocky uses MCP servers listed in `src/backend/mcp_servers.json`; they start with the API. `make setup` pre-fetches the pinned `mcp-server-fetch` with `uvx` (needs the internet once; offline, that server is just unavailable). Web search (`search`) is `enabled: false`: the `duckduckgo-mcp-server` spike hit bot detection and returned nothing. Run migration `0014` (`make migrate`) for the `blocked` status.
+
+Try our market server on its own with `make mcp-market` (stdio). To connect a client, point it at the same command:
+- MCP Inspector: `npx @modelcontextprotocol/inspector make mcp-market`
+- Claude Desktop: add a server to `claude_desktop_config.json` with `command` `uv` and `args` `["run", "--directory", "<repo>/src/backend", "python", "-m", "coffer.market.mcp_server"]`; it appears as `stockatoo-market`.
+
+Tests: the fake MCP server (`tests/advisor/fake_mcp_server.py`) runs over real stdio, so they need no internet. Two smoke tests are marked `internet` (and also need Ollama with `qwen3:8b`); they are skipped otherwise: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m 'ollama or internet'"`.
 
 ## 4. Troubleshooting
 
@@ -93,7 +103,8 @@ coffer/
     │       ├── analytics/    pure functions for totals and shares
     │       ├── profile/      investment profile
     │       ├── portfolio/    holdings and valuation
-    │       ├── market/       Yahoo Finance quotes and FX, price job
+    │       ├── market/       Yahoo Finance quotes and FX, price job, MCP server
+│       ├── advisor/      Stocky: LLM, tools, loop, MCP hub, privacy guard
     │       └── scripts/      dump_openapi, seed_demo, refresh_prices
     └── frontend/         React, TypeScript, Vite
         └── src/
@@ -114,8 +125,9 @@ coffer/
 | `make check-web` | tsc, vitest and the frontend build |
 | `make openapi` | dump OpenAPI and regenerate TypeScript types |
 | `make prices` | fetch quotes into `market_quotes` once |
+| `make mcp-market` | run the `stockatoo-market` MCP server over stdio |
 
-Backend tests live in `src/backend/tests/<module>`, frontend tests next to the code (`*.test.ts(x)`). Tests use a separate database (`coffer_test` by default); set `COFFER_TEST_DB=coffer_test_<module>` so parallel runs don't wipe each other's data. `yfinance` is mocked in tests, so tests never hit the network.
+Backend tests live in `src/backend/tests/<module>`, frontend tests next to the code (`*.test.ts(x)`). Tests use a separate database (`coffer_test` by default); set `COFFER_TEST_DB=coffer_test_<module>` so parallel runs don't wipe each other's data. `yfinance` is mocked in tests, so tests never hit the network (except the `internet` smoke tests).
 
 ## 7. Checks before pushing
 There is no CI: checks run locally. Before pushing, run:

@@ -37,6 +37,8 @@ const online = (models = [M8], default_model = models[0].name) => ({
   error: null,
   models,
   default_model,
+  mcp_servers: [],
+  builtin_tools: [],
 })
 
 const now = new Date().toISOString()
@@ -477,6 +479,8 @@ describe('offline', () => {
         error: 'Stocky jest offline. Uruchom Ollamę (`ollama serve`) i odśwież stronę.',
         models: [],
         default_model: null,
+        mcp_servers: [],
+        builtin_tools: [],
       },
       chats: [summary(1, 'Zapisany czat')],
     })
@@ -492,7 +496,7 @@ describe('offline', () => {
 
   it('a saved chat stays readable while offline', async () => {
     setup({
-      status: { available: false, error: pl.advisor.offline, models: [], default_model: null },
+      status: { available: false, error: pl.advisor.offline, models: [], default_model: null, mcp_servers: [], builtin_tools: [] },
       chat: detail(5, [userMsg(1, 1, 'stare pytanie'), botMsg(2, 2, 'stara odpowiedź')]),
     })
     renderAt('/doradca/5')
@@ -507,6 +511,8 @@ describe('offline', () => {
         error: 'Brak modelu obsługującego narzędzia. Zainstaluj np. `ollama pull qwen3:8b`.',
         models: [],
         default_model: null,
+        mcp_servers: [],
+        builtin_tools: [],
       },
     })
     renderAt('/doradca')
@@ -606,5 +612,155 @@ describe('splitAtOffsets', () => {
     expect(splitAtOffsets('ab', [call('x', 99)]).map((p) => p.kind)).toEqual(['text', 'tool'])
     expect(splitAtOffsets('ab', [])).toEqual([{ kind: 'text', text: 'ab' }])
     expect(splitAtOffsets('', [])).toEqual([])
+  })
+})
+
+describe('MCP tools', () => {
+  const mcpCall = (extra: Record<string, unknown> = {}) =>
+    savedCall({
+      name: 'stockatoo_market__news',
+      label: 'Szukam wiadomości o spółce',
+      source: 'mcp:stockatoo-market',
+      args: { symbol: 'PKN.WA' },
+      result: { items: [] },
+      ...extra,
+    })
+  const mcpStatus = (market = 'available', fetch = 'available') => ({
+    ...online(),
+    builtin_tools: [{ name: 'spending_by_category', label: 'Liczę wydatki według kategorii' }],
+    mcp_servers: [
+      { name: 'stockatoo-market', status: market, tools: [{ name: 'news', label: 'Szukam wiadomości o spółce' }] },
+      { name: 'fetch', status: fetch, tools: [{ name: 'fetch', label: 'Czytam stronę internetową' }] },
+    ],
+  })
+
+  it('MCP badge: the row shows the label, the server badge and the exact arguments on expand', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'ok', { tool_calls: [mcpCall()] })]) })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('tool-call')
+    expect(within(row).getByText('Szukam wiadomości o spółce')).toBeTruthy()
+    expect(within(row).getByText('MCP · stockatoo-market')).toBeTruthy()
+    await userEvent.click(within(row).getByRole('button'))
+    expect(row.textContent).toContain('"symbol": "PKN.WA"')
+  })
+
+  it('a built-in call has no MCP badge', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'ok', { tool_calls: [savedCall()] })]) })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('tool-call')
+    expect(row.textContent).not.toContain('MCP ·')
+  })
+
+  it('a blocked call shows "Zablokowano (prywatność)" and the reason', async () => {
+    const blocked = mcpCall({
+      name: 'fetch__fetch',
+      label: 'Czytam stronę internetową',
+      source: 'mcp:fetch',
+      args: { url: 'http://localhost:11434/api/tags' },
+      status: 'blocked',
+      result: { error: 'Adres sieci lokalnej' },
+    })
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'ok', { tool_calls: [blocked] })]) })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('tool-call')
+    expect(row.getAttribute('data-status')).toBe('blocked')
+    expect(row.textContent).toContain('Zablokowano (prywatność)')
+    expect(row.textContent).toContain('MCP · fetch')
+    await userEvent.click(within(row).getByRole('button'))
+    expect(row.textContent).toContain('Adres sieci lokalnej')
+    expect(row.textContent).toContain('http://localhost:11434/api/tags')
+  })
+
+  it('Answer with news: sources are listed with their domain and date', async () => {
+    const sources = [
+      { url: 'https://www.bankier.pl/wiadomosc/orlen-1', fetched_at: '2026-12-11' },
+      { url: 'https://stooq.pl/n/?f=2', fetched_at: '2026-12-11' },
+    ]
+    setup({
+      chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Orlen rośnie.', { tool_calls: [mcpCall()], sources })]),
+    })
+    renderAt('/doradca/5')
+    const msg = await screen.findByTestId('assistant-message')
+    expect(await within(msg).findByText('Źródła')).toBeTruthy()
+    expect(msg.textContent).toContain('bankier.pl')
+    expect(msg.textContent).toContain('stooq.pl')
+    expect(msg.textContent).toMatch(/11\.12\.2026|2026-12-11|11 gru/)
+    const links = within(msg).getAllByRole('link')
+    expect(links.map((l) => l.getAttribute('href'))).toEqual(sources.map((s) => s.url))
+  })
+
+  it('No internet tools: no "Źródła" list', async () => {
+    setup({
+      chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Wydałeś 390,42 zł.', { tool_calls: [savedCall()], sources: [] })]),
+    })
+    renderAt('/doradca/5')
+    const msg = await screen.findByTestId('assistant-message')
+    expect(msg.textContent).toContain('Wydałeś')
+    expect(screen.queryByText('Źródła')).toBeNull()
+  })
+
+  it('streamed sources from the done event appear under the answer', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 7, title: 'Wiadomości' }],
+        ['user_message', { id: 1 }],
+        ['text', { delta: 'Są nowe wiadomości.' }],
+        [
+          'done',
+          {
+            message_id: 2,
+            status: 'complete',
+            usage: {},
+            sources: [{ url: 'https://www.bankier.pl/a', fetched_at: '2026-12-11' }],
+          },
+        ],
+      ])
+    h.routes['GET /api/advisor/chats/7'] = () =>
+      json(
+        detail(7, [
+          userMsg(1, 1, 'Wiadomości'),
+          botMsg(2, 2, 'Są nowe wiadomości.', { sources: [{ url: 'https://www.bankier.pl/a', fetched_at: '2026-12-11' }] }),
+        ]),
+      )
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'Wiadomości{Enter}')
+    expect(await screen.findByText('Źródła')).toBeTruthy()
+    expect(screen.getByTestId('assistant-message').textContent).toContain('bankier.pl')
+  })
+
+  it('Open the panel: built-in tools and each server with status and tools', async () => {
+    setup({ status: mcpStatus('available', 'unavailable') })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    expect(await screen.findByText('Wbudowane')).toBeTruthy()
+    expect(screen.getByText('Liczę wydatki według kategorii')).toBeTruthy()
+    expect(screen.getByText('stockatoo-market')).toBeTruthy()
+    expect(screen.getByText('Szukam wiadomości o spółce')).toBeTruthy()
+    expect(screen.getByText('fetch')).toBeTruthy()
+    expect(screen.getByText('Czytam stronę internetową')).toBeTruthy()
+    expect(screen.getByText('dostępny')).toBeTruthy()
+    expect(screen.getByText('niedostępny')).toBeTruthy()
+  })
+
+  it('Preset shown: the news preset is offered when the market server is available', async () => {
+    setup({ status: mcpStatus('available') })
+    renderAt('/doradca')
+    expect(await screen.findByRole('button', { name: 'Co słychać w wiadomościach o moich spółkach?' })).toBeTruthy()
+  })
+
+  it('the news preset is hidden when the market server is unavailable', async () => {
+    setup({ status: mcpStatus('unavailable') })
+    renderAt('/doradca')
+    await screen.findByText(pl.advisor.greeting)
+    await screen.findByRole('button', { name: 'Gdzie mogę zaoszczędzić?' })
+    expect(screen.queryByRole('button', { name: 'Co słychać w wiadomościach o moich spółkach?' })).toBeNull()
+  })
+
+  it('the news preset is hidden when no MCP servers are reported', async () => {
+    setup()
+    renderAt('/doradca')
+    await screen.findByRole('button', { name: 'Gdzie mogę zaoszczędzić?' })
+    expect(screen.queryByRole('button', { name: 'Co słychać w wiadomościach o moich spółkach?' })).toBeNull()
   })
 })
