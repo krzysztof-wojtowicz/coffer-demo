@@ -1,7 +1,7 @@
 """Savings planning: pure functions, no database, no HTTP."""
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_UP, Decimal
 
 from coffer.core.money import ZERO, quantize
 
@@ -45,3 +45,30 @@ def savings_plan(
         contributions,
         max(quantize(goal - contributions), ZERO) if rate else ZERO,
     )
+
+
+@dataclass(frozen=True)
+class EmergencyFund:
+    target: Decimal
+    missing: Decimal
+    months_covered: Decimal | None  # None when there are no monthly expenses to cover
+    months_to_target: int | None  # at `monthly_saving`; None when it is not positive
+
+
+def emergency_fund(
+    cash: Decimal, monthly_expenses: Decimal, monthly_saving: Decimal, months: int = 3
+) -> EmergencyFund:
+    """How far `cash` goes towards a cushion of `months` months of expenses."""
+    target = quantize(monthly_expenses * months)
+    missing = max(quantize(target - cash), ZERO)
+    covered = (
+        (cash / monthly_expenses).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+        if monthly_expenses > 0
+        else None
+    )
+    to_target = (
+        int((missing / monthly_saving).to_integral_value(rounding=ROUND_CEILING))
+        if monthly_saving > 0
+        else None
+    )
+    return EmergencyFund(target, missing, covered, to_target)
