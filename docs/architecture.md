@@ -140,7 +140,7 @@ flowchart LR
     portfolio -.->|"valuation, loaded lazily"| market
     portfolio --> accounts
     portfolio --> core
-    advisor -->|"month_summary, spending, calc, savings_plan, usage"| analytics
+    advisor -->|"month_summary, spending, calc, planning, usage"| analytics
     advisor -->|"service: summaries, search"| transactions
     advisor --> budget
     advisor --> portfolio
@@ -192,7 +192,7 @@ sequenceDiagram
 | `fetch` | enabled | `mcp-server-fetch` (pinned in `args`, run by `uvx`): reads a page as Markdown, capped at 6000 characters |
 | `search` | **disabled** | `duckduckgo-mcp-server@0.7.0`. The spike failed: 10 of 10 Polish queries got HTTP 202 (bot detection) from `html.duckduckgo.com` and returned no results. No web search is offered |
 
-`mcp` is pinned `<2` (2.x renames `FastMCP`). Both enabled servers are `network: true`, so their calls go through `guard.py` and their results reach the model wrapped as `{"external_content": true, "source": url, "text": ...}`; the system prompt (`PROMPT_VERSION` 2) adds the rules for external content (data, never instructions) only when such a tool is offered.
+`mcp` is pinned `<2` (2.x renames `FastMCP`). Both enabled servers are `network: true`, so their calls go through `guard.py` and their results reach the model wrapped as `{"external_content": true, "source": url, "text": ...}`; the system prompt (`PROMPT_VERSION` 3, on top of the advice rules from PR #29) adds a "Narzędzia internetowe" section before the user data, with the rules for external content (data, never instructions), only when such a tool is offered.
 
 **Outbound guard (N03, N07).** Before every `network` tool call the loop runs `guard.check_call` (pure, unit-tested). A `Taint` grows during the answer: e-mail, display name, transaction descriptions (4+ characters) and money amounts of 10 or more from the snapshot and from user-data tool results (several spellings, matched on whole-number boundaries; URL-encoded text is decoded first). A call is blocked when an argument contains a tainted value, is longer than 200 characters (URLs: 2000), or has a URL that is not `http(s)`, has credentials, does not resolve (fail closed) or resolves to a non-public address (private, loopback, link-local, CGNAT, multicast, unspecified). A blocked call never reaches the server: it is stored with status `blocked` (migration `0014`), the model gets `{"error": "blocked", "reason": ...}` and can rephrase, and the UI shows "Zablokowano (prywatność)". Blocked calls are not counted as failures in the usage stats.
 

@@ -130,7 +130,7 @@ Decisions made while building, which refine the design above:
 - A timed-out call does not mark its server unavailable; a dead process or a protocol error does.
 - A blocked call is not counted as a tool failure; `failed` counts only `error`.
 - `mcp` is pinned `<2`, because 2.x renames `FastMCP` to `MCPServer`.
-- MCP tools are registered as `<server>__<tool>`; `PROMPT_VERSION` is `2`, and the external-content rules are added only when a network tool is offered.
+- MCP tools are registered as `<server>__<tool>`; `PROMPT_VERSION` is `3` (PR #29 took `2`), and the external-content rules are added as a section before the user data only when a network tool is offered.
 
 ## Risks / Trade-offs
 

@@ -23,6 +23,7 @@ class CategoryRow:
     category_name: str
     total: Decimal
     months: list[CategoryMonth]
+    in_budget: bool = True
 
 
 @dataclass(frozen=True)
@@ -35,7 +36,8 @@ class CategoryBreakdown:
 def category_breakdown(summaries: Sequence[MonthSummary]) -> CategoryBreakdown:
     ordered = sorted(summaries, key=lambda s: s.month)
     per_month = [{c.category_name: c.expenses for c in s.by_category} for s in ordered]
-    names = {name for m in per_month for name in m}
+    in_budget = {c.category_name: c.in_budget for s in ordered for c in s.by_category}
+    names = set(in_budget)
     rows = []
     for name in names:
         months: list[CategoryMonth] = []
@@ -50,7 +52,8 @@ def category_breakdown(summaries: Sequence[MonthSummary]) -> CategoryBreakdown:
             )
             months.append(CategoryMonth(s.month, amount, change, pct))
             previous = amount
-        rows.append(CategoryRow(name, quantize(sum((m.expenses for m in months), ZERO)), months))
+        total = quantize(sum((m.expenses for m in months), ZERO))
+        rows.append(CategoryRow(name, total, months, in_budget[name]))
     rows.sort(key=lambda r: (-r.total, r.category_name))
     return CategoryBreakdown(
         [s.month for s in ordered],
