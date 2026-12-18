@@ -109,7 +109,7 @@ class _PlanParams(BaseModel):
 
 
 def _category(c: Any) -> dict[str, Any]:
-    return {"category": c.category_name, "expenses": c.expenses}
+    return {"category": c.category_name, "expenses": c.expenses, "in_budget": c.in_budget}
 
 
 def _month_summary(ctx: ToolContext, p: _MonthParams) -> dict[str, Any]:
@@ -120,6 +120,7 @@ def _month_summary(ctx: ToolContext, p: _MonthParams) -> dict[str, Any]:
         "month": s.month,
         "income": s.income,
         "expenses": s.expenses,
+        "expenses_in_budget": s.budget_expenses,
         "balance": s.balance,
         "surplus": s.surplus,
         "expenses_by_category": [_category(c) for c in s.by_category],
@@ -140,10 +141,12 @@ def _spending(ctx: ToolContext, p: _RangeParams) -> dict[str, Any]:
     return {
         "currency": CURRENCY,
         "months": b.months,
+        "months_with_transactions": sorted(m.month for m in summaries if m.income or m.expenses),
         "total_expenses": b.total_expenses,
         "categories": [
             {
                 "category": r.category_name,
+                "in_budget": r.in_budget,
                 "total": r.total,
                 "by_month": [
                     {
@@ -286,7 +289,9 @@ def builtin_tools() -> dict[str, Tool]:
         Tool(
             "get_month_summary",
             "Sprawdzam podsumowanie miesiąca",
-            "Przychody, wydatki, nadwyżka i wydatki według kategorii w jednym miesiącu.",
+            "Przychody, wydatki, nadwyżka i wydatki według kategorii w jednym miesiącu. "
+            "Kategoria z in_budget=false to pieniądze odłożone na oszczędności lub "
+            "inwestycje, nie wydatek.",
             _MonthParams,
             _month_summary,
         ),
@@ -294,7 +299,9 @@ def builtin_tools() -> dict[str, Tool]:
             "spending_by_category",
             "Liczę wydatki według kategorii",
             "Wydatki według kategorii w zakresie miesięcy, ze zmianą względem poprzedniego "
-            "miesiąca.",
+            "miesiąca. Do trendów bierz co najmniej 3 miesiące. Miesiąc spoza "
+            "months_with_transactions nie ma danych, a nie zerowe wydatki. Kategoria z "
+            "in_budget=false to pieniądze odłożone na oszczędności lub inwestycje, nie wydatek.",
             _RangeParams,
             _spending,
         ),

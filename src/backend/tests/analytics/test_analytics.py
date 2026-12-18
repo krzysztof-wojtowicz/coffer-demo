@@ -16,7 +16,7 @@ from coffer.analytics.allocation import (
 from coffer.analytics.calc import evaluate
 from coffer.analytics.month import CategoryTotal, MonthSummary, TxView, month_summary
 from coffer.analytics.net_worth import net_worth, portfolio_is_complete
-from coffer.analytics.planning import savings_plan
+from coffer.analytics.planning import emergency_fund, savings_plan
 from coffer.analytics.portfolio import (
     ClassAllocation,
     HoldingInput,
@@ -93,6 +93,20 @@ def test_outside_month_ignored():
         ],
     )
     assert s.expenses == D("3.00")
+
+
+def test_budget_expenses_leave_out_money_set_aside():
+    s = month_summary(
+        M,
+        [
+            tx(date(2026, 3, 1), "1000", 9, "Pensja"),
+            tx(date(2026, 3, 2), "-500", 7, "Inwestycje", in_budget=False),
+            tx(date(2026, 3, 3), "-120.40"),
+            tx(date(2026, 3, 4), "-0.05"),
+        ],
+    )
+    assert s.expenses == D("620.45")
+    assert s.budget_expenses == D("120.45")
 
 
 def test_not_in_budget_counted_but_not_in_surplus():
@@ -829,6 +843,11 @@ def test_category_breakdown_totals_match_month_summary_to_the_grosz():
     )
 
 
+def test_category_breakdown_keeps_in_budget_flag():
+    s = month_summary(M, [tx(date(2026, 3, 2), "-500", 7, "Inwestycje", in_budget=False)])
+    assert category_breakdown([s]).categories[0].in_budget is False
+
+
 def test_category_breakdown_missing_month_is_zero_and_empty_input():
     feb = month_summary("2026-02", _month_txs(date(2026, 2, 3), [("-10", 2, "Transport")]))
     mar = month_summary("2026-03", [])
@@ -948,3 +967,19 @@ def test_chat_usage_empty_has_no_speed():
     u = chat_usage([], [])
     assert (u.llm_calls, u.prompt_tokens, u.completion_tokens) == (0, 0, 0)
     assert u.tokens_per_second is None and u.models == [] and u.tools == []
+
+
+def test_emergency_fund_missing_and_months_to_fill():
+    f = emergency_fund(D("2979.52"), D("4053.98"), D("4479.52"))
+    assert f.target == D("12161.94")
+    assert f.missing == D("9182.42")
+    assert f.months_covered == D("0.7")
+    assert f.months_to_target == 3
+
+
+def test_emergency_fund_full_cushion_and_no_saving():
+    f = emergency_fund(D("20000"), D("4000"), D("0"))
+    assert f.missing == D("0.00")
+    assert f.months_covered == D("5.0")
+    assert f.months_to_target is None
+    assert emergency_fund(D("100"), D("0"), D("10")).months_covered is None

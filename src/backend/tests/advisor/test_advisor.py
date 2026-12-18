@@ -556,7 +556,7 @@ def test_question_answered_from_the_snapshot(auth_client, llm, db, user) -> None
     cid = chat_id_of(send(auth_client, "Jaki mam profil inwestycyjny?")[1])
     adv = auth_client.get(f"/api/advisor/chats/{cid}/advanced").json()
     request = json.dumps(adv["llm_calls"][0]["request"], ensure_ascii=False)
-    assert "long" in request and "low" in request and "etf" in request
+    assert "długi" in request and "niska" in request and "ETF" in request
     assert dt.date.today().isoformat()[:4] in request  # today's date is part of the snapshot
 
 

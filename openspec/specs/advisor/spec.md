@@ -94,8 +94,8 @@ When the LLM fails or times out during an answer, the system SHALL end the strea
 Every LLM call SHALL include a snapshot of the user's data, computed when the answer starts:
 - today's date
 - the investment profile and target allocation, or a note that none is set
-- the last full month's income, expenses, surplus and top expense categories
-- net worth
+- the last full month's income, expenses, surplus and expense categories, with money set aside for savings and investments listed apart from spending
+- net worth, and how many months of that month's expenses the cash covers against a 3-month emergency fund
 - the 10 largest portfolio positions with value, share and gain, and the gap from the target allocation
 
 #### Scenario: Question answered from the snapshot
