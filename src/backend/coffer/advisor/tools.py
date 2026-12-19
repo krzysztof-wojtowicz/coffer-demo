@@ -8,7 +8,7 @@ import datetime as dt
 import json
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from decimal import Decimal
 from typing import Annotated, Any
 
@@ -232,6 +232,48 @@ def _portfolio(ctx: ToolContext, _p: _NoParams) -> dict[str, Any]:
         return portfolio_view(portfolio.summary(db, ctx.user_id, cached_only=True))
 
 
+def _insights(ctx: ToolContext, _p: _NoParams) -> dict[str, Any]:
+    with ctx.session_factory() as db:
+        r = portfolio.insights(db, ctx.user_id, cached_only=True)
+    effect = r.currency_effect
+    return {
+        "currency": CURRENCY,
+        "empty": r.empty,
+        "prices_as_of": r.prices_as_of,
+        "fund_data_as_of": r.fund_data_as_of,
+        "currency_effect": {
+            "price_part": effect.price_part,
+            "currency_part": effect.currency_part,
+            "total_gain": effect.total_gain,
+            "positions": [asdict(p) for p in effect.positions],
+            "undated_value": effect.undated_value,
+            "lots_without_rate": len(effect.no_rate_holding_ids),
+        },
+        "currency_exposure": [
+            {"currency": c.name, "share_pct": c.share_pct} for c in r.currency_exposure
+        ],
+        "market_exposure": {
+            "dominant": r.market_exposure.dominant,
+            "estimate_as_of": r.market_exposure.as_of,
+            "countries": [
+                {"country": c.name, "share_pct": c.share_pct, "estimate": c.estimated}
+                for c in r.market_exposure.countries
+            ],
+        },
+        "look_through": {
+            "companies": [
+                {"name": c.name, "weight_pct": c.weight_pct, "through_funds": c.fund_count}
+                for c in r.look_through.companies[:10]
+            ],
+            "sectors": [asdict(s) for s in r.look_through.sectors[:8]],
+            "other_in_funds_pct": r.look_through.other_in_funds_pct,
+            "funds_without_data": r.look_through.no_data,
+            "funds_without_data_pct": r.look_through.no_data_pct,
+            "other_assets_pct": r.look_through.other_assets_pct,
+        },
+    }
+
+
 def profile_view(db: Session, user_id: int) -> dict[str, Any] | None:
     profile = profile_service.get(db, user_id)
     if profile is None:
@@ -321,6 +363,15 @@ def builtin_tools() -> dict[str, Tool]:
             "Pozycje portfela z wartością, zyskiem i różnicą względem docelowej alokacji.",
             _NoParams,
             _portfolio,
+        ),
+        Tool(
+            "portfolio_insights",
+            "Analizuję portfel",
+            "Analiza portfela z zapisanych danych: efekt kursowy (część zysku z ceny i z kursu "
+            "waluty), ekspozycja walutowa i rynkowa z rynkiem dominującym oraz największe "
+            "spółki po rozbiciu funduszy. Ekspozycja z estimate=true to szacunek.",
+            _NoParams,
+            _insights,
         ),
         Tool(
             "get_profile",

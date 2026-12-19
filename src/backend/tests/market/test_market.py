@@ -415,3 +415,178 @@ def test_standalone_server_over_stdio_lists_and_calls_tools():
         or res.isError
         or "Nie znaleziono" in _text(res.content)
     )
+
+
+# --- add-portfolio-insights: historical FX and fund data (D2, D3) ---
+
+import datetime as dt  # noqa: E402
+
+
+def _fx_rate(res):
+    """`fx_on` may return a bare Decimal, a (rate, ...) tuple or an object with `.rate`."""
+    if res is None or isinstance(res, Decimal):
+        return res
+    if isinstance(res, tuple):
+        return res[0]
+    return getattr(res, "rate", getattr(res, "rate_to_pln", res))
+
+
+SATURDAY = dt.date(2026, 12, 12)
+FRIDAY = dt.date(2026, 12, 11)
+
+
+def test_fx_on_exact_day(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {FRIDAY: "3.6000"}
+    assert _fx_rate(service.fx_on("usd", FRIDAY, db=db)) == Decimal("3.6")
+
+
+def test_fx_on_weekend_uses_last_earlier_trading_day(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {
+        dt.date(2026, 12, 10): "3.55",
+        FRIDAY: "3.60",
+    }
+    assert _fx_rate(service.fx_on("USD", SATURDAY, db=db)) == Decimal("3.6")
+
+
+def test_fx_on_never_uses_a_later_day(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {dt.date(2026, 12, 14): "3.70"}
+    assert service.fx_on("USD", SATURDAY, db=db) is None
+
+
+def test_fx_on_gap_longer_than_five_days_is_unknown_not_zero(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {dt.date(2026, 12, 1): "3.50"}
+    assert service.fx_on("USD", SATURDAY, db=db) is None
+
+
+def test_fx_on_cache_hit_makes_no_fetch(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {FRIDAY: "3.60"}
+    first = _fx_rate(service.fx_on("USD", FRIDAY, db=db))
+    calls = len(fake_yf_data.history_calls)
+    assert calls >= 1
+    fake_yf_data.fail = requests.exceptions.ConnectionError("down")
+    assert _fx_rate(service.fx_on("USD", FRIDAY, db=db)) == first
+    assert len(fake_yf_data.history_calls) == calls
+
+
+def test_fx_on_cached_rate_is_stored_in_the_global_table(fake_yf_data, db):
+    fake_yf_data.fx_history["EUR"] = {FRIDAY: "4.30"}
+    service.fx_on("EUR", FRIDAY, db=db)
+    row = db.execute(text("SELECT rate_to_pln FROM fx_daily_rates WHERE currency = 'EUR'")).one()
+    assert Decimal(row[0]) == Decimal("4.3")
+
+
+FUND = {
+    "top": [("AAPL", "Apple Inc", 0.07), ("MSFT", "Microsoft Corp", 0.06)],
+    "sectors": {"technology": 0.3, "healthcare": 0.1},
+}
+
+
+def test_fund_data_is_cached_and_not_refetched(fake_yf_data, db):
+    fake_yf_data.funds["SPY"] = FUND
+    first = service.fund_data("SPY", db=db)
+    assert first is not None and "Apple" in repr(first)
+    assert fake_yf_data.funds_calls == ["SPY"]
+    fake_yf_data.fail = requests.exceptions.ConnectionError("down")
+    assert service.fund_data("SPY", db=db) is not None
+    assert fake_yf_data.funds_calls == ["SPY"]
+
+
+def test_fund_without_data_is_cached_as_no_data(fake_yf_data, db):
+    assert service.fund_data("ETFBW20TR.WA", db=db) is None
+    db.commit()  # the caller commits the cache row
+    assert service.fund_data("ETFBW20TR.WA", db=db) is None
+    assert fake_yf_data.funds_calls == ["ETFBW20TR.WA"]
+
+
+def test_fund_data_older_than_seven_days_is_refreshed(fake_yf_data, db):
+    fake_yf_data.funds["SPY"] = FUND
+    service.fund_data("SPY", db=db)
+    db.execute(text("UPDATE fund_data_cache SET fetched_at = now() - interval '8 days'"))
+    db.commit()
+    service.fund_data("SPY", db=db)
+    assert fake_yf_data.funds_calls == ["SPY", "SPY"]
+
+
+def test_fund_data_within_seven_days_is_not_refreshed(fake_yf_data, db):
+    fake_yf_data.funds["SPY"] = FUND
+    service.fund_data("SPY", db=db)
+    db.execute(text("UPDATE fund_data_cache SET fetched_at = now() - interval '6 days'"))
+    db.commit()
+    service.fund_data("SPY", db=db)
+    assert fake_yf_data.funds_calls == ["SPY"]
+
+
+def test_fx_on_cached_earlier_day_is_not_used_for_a_later_exact_day(fake_yf_data, db):
+    monday, wednesday = dt.date(2026, 12, 7), dt.date(2026, 12, 9)
+    fake_yf_data.fx_history["USD"] = {monday: "3.50"}
+    assert _fx_rate(service.fx_on("USD", monday, db=db)) == Decimal("3.5")
+    db.commit()
+    fake_yf_data.fx_history["USD"][wednesday] = "3.80"
+    assert _fx_rate(service.fx_on("USD", wednesday, db=db, fetch=True)) == Decimal("3.8")
+
+
+# --- add-portfolio-insights: company country cache and FX bookkeeping ---
+
+
+def test_company_country_fetched_once_cached_and_refreshed_after_seven_days(fake_yf_data, db):
+    fake_yf_data.info["AAPL"] = {"longName": "Apple Inc", "country": "United States"}
+    assert service.company_countries(["AAPL"], db) == {"AAPL": "United States"}
+    db.commit()
+    assert service.company_countries(["AAPL"], db) == {"AAPL": "United States"}
+    assert fake_yf_data.info_calls == ["AAPL"]
+    db.execute(text("UPDATE company_country_cache SET fetched_at = now() - interval '8 days'"))
+    db.commit()
+    service.company_countries(["AAPL"], db)
+    assert fake_yf_data.info_calls == ["AAPL", "AAPL"]
+
+
+def test_company_country_unknown_is_cached_as_null(fake_yf_data, db):
+    fake_yf_data.info["XYZ"] = {"longName": "Xyz"}
+    assert service.company_countries(["XYZ"], db) == {"XYZ": None}
+    db.commit()
+    assert service.company_countries(["XYZ"], db) == {"XYZ": None}
+    assert fake_yf_data.info_calls == ["XYZ"]
+    assert db.execute(text("SELECT country FROM company_country_cache")).scalar() is None
+
+
+def test_company_country_cache_only_makes_no_fetch(fake_yf_data, db):
+    fake_yf_data.info["AAPL"] = {"longName": "Apple Inc", "country": "United States"}
+    assert service.company_countries(["AAPL"], db, fetch=False) == {"AAPL": None}
+    assert fake_yf_data.info_calls == []
+
+
+def test_weekend_fx_is_stored_under_its_own_date_with_the_trading_date(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {FRIDAY: "3.60"}
+    assert _fx_rate(service.fx_on("USD", SATURDAY, db=db)) == Decimal("3.6")
+    db.commit()
+    row = db.execute(
+        text("SELECT rate_date, trading_date FROM fx_daily_rates WHERE currency = 'USD'")
+    ).one()
+    assert (row[0], row[1]) == (SATURDAY, FRIDAY)
+    calls = len(fake_yf_data.history_calls)
+    assert _fx_rate(service.fx_on("USD", SATURDAY, db=db)) == Decimal("3.6")
+    assert len(fake_yf_data.history_calls) == calls
+
+
+def test_fx_cache_only_lookback_uses_trading_date_and_never_a_later_day(fake_yf_data, db):
+    fake_yf_data.fx_history["USD"] = {FRIDAY: "3.60"}
+    service.fx_on("USD", SATURDAY, db=db)  # row: rate_date Saturday, trading_date Friday
+    db.commit()
+    sunday = dt.date(2026, 12, 13)
+    assert _fx_rate(service.fx_on("USD", sunday, db=db, fetch=False)) == Decimal("3.6")
+    assert service.fx_on("USD", dt.date(2026, 12, 10), db=db, fetch=False) is None
+    # Saturday's row is within 5 days by rate_date, but Friday's rate is 6 days old
+    assert service.fx_on("USD", dt.date(2026, 12, 17), db=db, fetch=False) is None
+    assert fake_yf_data.history_calls.count("USDPLN=X") == 1
+
+
+def test_fx_for_today_is_not_stored_as_todays_row_when_source_has_only_yesterday(fake_yf_data, db):
+    today = dt.date.today()
+    yesterday = today - dt.timedelta(days=1)
+    fake_yf_data.fx_history["USD"] = {yesterday: "3.60"}
+    service.fx_on("USD", today, db=db)  # value itself is unspecified (3.6 or None)
+    db.commit()
+    stored = db.execute(
+        text("SELECT count(*) FROM fx_daily_rates WHERE rate_date = :d"), {"d": today}
+    ).scalar()
+    assert stored == 0

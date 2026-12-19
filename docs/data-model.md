@@ -25,7 +25,9 @@ Database: PostgreSQL 16 in Docker (`compose.yaml`). Only Alembic migrations crea
 
 | `0013_advisor` | `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls` (module `advisor`; `downgrade` drops them) |
 
-New revisions take the next free number from `0014`; `down_revision` is always the current head (`alembic heads`).
+| `0014`, `0015_insights_cache` | `0014`: `advisor_tool_calls.status` `blocked`. `0015`: `fx_daily_rates`, `fund_data_cache`, `company_country_cache` (module `market`; `downgrade` drops them) |
+
+New revisions take the next free number from `0016`; `down_revision` is always the current head (`alembic heads`).
 
 ### 1.2 Table notes
 
@@ -36,6 +38,10 @@ What the ER diagram doesn't show:
 - **`import_drafts`** (`imports`): an expired draft is removed only when the **same** user accesses imports again.
 - **`investment_profiles`** (`profile`): `preferred_classes` is JSONB and uses the shared asset-class list (`AssetClass` in `coffer/analytics/allocation.py`: `stock, etf, bond, real_estate, commodity, crypto, cash`).
 - **`market_quotes`**: global, one row per symbol per day (UPSERT). FX rates are stored here as `<CCY>PLN=X` pairs; there is no `fx_rates` table.
+- **`fx_daily_rates`**, **`fund_data_cache`**, **`company_country_cache`** (`market`): global caches for portfolio insights, no `user_id` and no FK to `users`, so the cascade rule does not apply and they hold no user data.
+  - `fx_daily_rates` is keyed by `(currency, rate_date)`: `rate_date` is the day that was asked for, `trading_date` the day the rate really comes from (the last earlier trading day within 5 days). Storing under the requested day means a weekend purchase date hits its own row next time. Rows never expire.
+  - `fund_data_cache.payload` is JSONB: top holdings and sector weights, or `{"no_data": true}`. Refreshed after 7 days.
+  - `company_country_cache.country` is NULL when the source does not know it (cached too). Refreshed after 7 days.
 - **`opening_balances`** (`cash`): the amount may be negative; the balance is valid at the start of `as_of`, and transactions dated on or after it add to it.
 
 **Advisor tables** (`advisor`). Each has `user_id` with `ON DELETE CASCADE` and cascades down the chain `chat → message → llm call → tool call`. `advisor_messages` has `UNIQUE (chat_id, seq)` and CHECKs on `role` (`user`, `assistant`) and `status` (`complete`, `streaming`, `stopped`, `failed`). `advisor_llm_calls` keeps the raw `request` and `response` as JSONB plus token counts and timings, so the chat is the only place that stores them (they hold the user's financial data, so deleting the chat or account deletes them). `advisor_tool_calls.text_offset` is the length of the answer text when the call started, so the UI shows the row in place. Titles are at most 80 characters.
@@ -79,7 +85,7 @@ What stays: every FK to `users` cascades (account deletion is one `DELETE`), all
 | `imports` | `import_drafts` | nobody |
 | `portfolio` | `holdings` | `budget` |
 | `cash` | `opening_balances` | `budget` |
-| `market` | `market_quotes` (+ planned `fx_rates`) | `portfolio`, `transactions` |
+| `market` | `market_quotes`, `fx_daily_rates`, `fund_data_cache`, `company_country_cache` (+ planned `fx_rates`) | `portfolio`, `transactions` |
 | `advisor` | `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls` | nobody |
 | `analytics` | none (pure functions on dataclasses) | |
 

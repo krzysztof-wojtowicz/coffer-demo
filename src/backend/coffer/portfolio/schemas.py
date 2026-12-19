@@ -225,3 +225,72 @@ class PortfolioSummaryOut(BaseModel):
     fx_missing: list[str]
     prices_as_of: dt.datetime | None = None
     target: TargetOut | None = None
+
+
+class FxPositionOut(BaseModel):
+    key: str
+    symbol: str | None
+    name: str
+    currency: str
+    price_part: MoneyStr | None
+    currency_part: MoneyStr
+    total_gain: MoneyStr | None
+
+
+class CurrencyEffectOut(BaseModel):
+    positions: list[FxPositionOut]
+    price_part: MoneyStr | None
+    currency_part: MoneyStr | None
+    total_gain: MoneyStr | None
+    undated_value: MoneyStr
+    undated_holding_ids: list[int]
+    no_rate_holding_ids: list[int]
+
+
+class ShareOut(BaseModel):
+    name: str
+    value: MoneyStr
+    share_pct: PctStr
+    estimated: bool
+
+
+class MarketExposureOut(BaseModel):
+    countries: list[ShareOut]
+    dominant: str | None
+    as_of: dt.date
+
+
+class LookCompanyOut(BaseModel):
+    symbol: str | None
+    name: str
+    weight_pct: PctStr
+    direct: bool
+    fund_count: int
+    funds: list[str]
+
+
+class SectorOut(BaseModel):
+    name: str
+    share_pct: PctStr
+
+
+class LookThroughOut(BaseModel):
+    companies: list[LookCompanyOut]
+    sectors: list[SectorOut]
+    other_in_funds_pct: PctStr
+    no_data: list[str]
+    no_data_pct: PctStr
+    other_assets_pct: PctStr
+
+
+class PortfolioInsightsOut(BaseModel):
+    empty: bool
+    total_value: MoneyStr
+    currency_effect: CurrencyEffectOut
+    currency_exposure: list[ShareOut]
+    market_exposure: MarketExposureOut
+    look_through: LookThroughOut
+    prices_as_of: dt.datetime | None
+    fund_data_as_of: dt.datetime | None
+    fx_missing: list[str]
+    source: str

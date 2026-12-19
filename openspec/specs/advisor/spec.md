@@ -376,3 +376,14 @@ When the market data server is available, a new chat SHALL also show the preset 
 #### Scenario: Preset shown
 - **WHEN** the market server is available and the user opens a new chat
 - **THEN** the news preset is shown with the other presets, and clicking it makes Stocky call the news tool for the symbols in the user's portfolio
+
+### Requirement: Portfolio insights tool (F31)
+Stocky SHALL be able to call a read-only tool that returns the portfolio analysis: currency effect, currency exposure, market exposure with the dominant market, and the fund look-through, with their dates and "szacunek" marks. It SHALL read only the current user's data and cached public market data, and make no network call. Amounts in its result SHALL be computed numbers, never estimated by the model (N04).
+
+#### Scenario: Dominant market question
+- **WHEN** the user asks "Na jakim rynku jestem najbardziej wystawiony?"
+- **THEN** Stocky calls the portfolio insights tool, and the country and percent in its answer match the tool result, including that it is an estimate when marked so
+
+#### Scenario: Currency effect question
+- **WHEN** the user asks "Ile straciłem na kursie dolara?"
+- **THEN** the amount in Stocky's answer equals the currency part of the USD positions from the tool result

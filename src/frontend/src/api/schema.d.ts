@@ -370,6 +370,23 @@ export interface paths {
         patch: operations["update_holding_api_portfolio_holdings__holding_id__patch"];
         trace?: never;
     };
+    "/api/portfolio/insights": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Insights */
+        get: operations["get_insights_api_portfolio_insights_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/portfolio/summary": {
         parameters: {
             query?: never;
@@ -704,6 +721,40 @@ export interface components {
             /** Category Id */
             category_id?: number | null;
         };
+        /** CurrencyEffectOut */
+        CurrencyEffectOut: {
+            /** Positions */
+            positions: components["schemas"]["FxPositionOut"][];
+            /** Price Part */
+            price_part: string | null;
+            /** Currency Part */
+            currency_part: string | null;
+            /** Total Gain */
+            total_gain: string | null;
+            /** Undated Value */
+            undated_value: string;
+            /** Undated Holding Ids */
+            undated_holding_ids: number[];
+            /** No Rate Holding Ids */
+            no_rate_holding_ids: number[];
+        };
+        /** FxPositionOut */
+        FxPositionOut: {
+            /** Key */
+            key: string;
+            /** Symbol */
+            symbol: string | null;
+            /** Name */
+            name: string;
+            /** Currency */
+            currency: string;
+            /** Price Part */
+            price_part: string | null;
+            /** Currency Part */
+            currency_part: string;
+            /** Total Gain */
+            total_gain: string | null;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -929,6 +980,48 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** LookCompanyOut */
+        LookCompanyOut: {
+            /** Symbol */
+            symbol: string | null;
+            /** Name */
+            name: string;
+            /** Weight Pct */
+            weight_pct: string;
+            /** Direct */
+            direct: boolean;
+            /** Fund Count */
+            fund_count: number;
+            /** Funds */
+            funds: string[];
+        };
+        /** LookThroughOut */
+        LookThroughOut: {
+            /** Companies */
+            companies: components["schemas"]["LookCompanyOut"][];
+            /** Sectors */
+            sectors: components["schemas"]["SectorOut"][];
+            /** Other In Funds Pct */
+            other_in_funds_pct: string;
+            /** No Data */
+            no_data: string[];
+            /** No Data Pct */
+            no_data_pct: string;
+            /** Other Assets Pct */
+            other_assets_pct: string;
+        };
+        /** MarketExposureOut */
+        MarketExposureOut: {
+            /** Countries */
+            countries: components["schemas"]["ShareOut"][];
+            /** Dominant */
+            dominant: string | null;
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+        };
         /** McpServerOut */
         McpServerOut: {
             /** Name */
@@ -1068,6 +1161,26 @@ export interface components {
             /** Amount */
             amount: string;
         };
+        /** PortfolioInsightsOut */
+        PortfolioInsightsOut: {
+            /** Empty */
+            empty: boolean;
+            /** Total Value */
+            total_value: string;
+            currency_effect: components["schemas"]["CurrencyEffectOut"];
+            /** Currency Exposure */
+            currency_exposure: components["schemas"]["ShareOut"][];
+            market_exposure: components["schemas"]["MarketExposureOut"];
+            look_through: components["schemas"]["LookThroughOut"];
+            /** Prices As Of */
+            prices_as_of: string | null;
+            /** Fund Data As Of */
+            fund_data_as_of: string | null;
+            /** Fx Missing */
+            fx_missing: string[];
+            /** Source */
+            source: string;
+        };
         /** PortfolioSummaryOut */
         PortfolioSummaryOut: {
             /** Holdings */
@@ -1198,6 +1311,13 @@ export interface components {
             /** Password */
             password: string;
         };
+        /** SectorOut */
+        SectorOut: {
+            /** Name */
+            name: string;
+            /** Share Pct */
+            share_pct: string;
+        };
         /** SendIn */
         SendIn: {
             /** Chat Id */
@@ -1219,6 +1339,17 @@ export interface components {
             failed: number;
             /** Blocked */
             blocked: number;
+        };
+        /** ShareOut */
+        ShareOut: {
+            /** Name */
+            name: string;
+            /** Value */
+            value: string;
+            /** Share Pct */
+            share_pct: string;
+            /** Estimated */
+            estimated: boolean;
         };
         /** SourceOut */
         SourceOut: {
@@ -2331,6 +2462,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_insights_api_portfolio_insights_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PortfolioInsightsOut"];
                 };
             };
         };

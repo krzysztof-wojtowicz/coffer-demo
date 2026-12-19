@@ -7,6 +7,23 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from coffer.analytics.allocation import AllocationGap, allocation_gap
+from coffer.analytics.exposure import (
+    CurrencyEffect,
+    FxLot,
+    LookFund,
+    LookStock,
+    LookThrough,
+    MarketExposure,
+    MarketItem,
+    Share,
+    currency_effect,
+    currency_exposure,
+    group_values,
+    look_through,
+    market_exposure,
+    normalize_country,
+)
+from coffer.analytics.exposure import FundHolding as LookHolding
 from coffer.analytics.portfolio import (
     BASE_CURRENCY,
     HoldingInput,
@@ -166,6 +183,7 @@ class SummaryResult:
     quote_times: dict[int, datetime]
     prices_as_of: datetime | None
     target: AllocationGap | None
+    rates: dict[str, Decimal]
 
 
 def summary(db: Session, user_id: int, cached_only: bool = False) -> SummaryResult:
@@ -216,4 +234,123 @@ def summary(db: Session, user_id: int, cached_only: bool = False) -> SummaryResu
         quote_times=quote_times,
         prices_as_of=min(used_times) if used_times else None,
         target=target,
+        rates=rates,
+    )
+
+
+@dataclass(frozen=True)
+class InsightsResult:
+    empty: bool
+    total_value: Decimal
+    currency_effect: CurrencyEffect
+    currency_exposure: list[Share]
+    market_exposure: MarketExposure
+    look_through: LookThrough
+    prices_as_of: datetime | None
+    fund_data_as_of: datetime | None
+    fx_missing: list[str]
+    source: str = "Yahoo Finance"
+
+
+def insights(db: Session, user_id: int, cached_only: bool = False) -> InsightsResult:
+    """Currency effect, currency/market exposure and fund look-through of the user's portfolio.
+
+    `cached_only`: stored quotes, FX rates, fund data and company countries only (no network,
+    nothing written). The page and the advisor read the same caches, so they agree.
+    """
+    result = summary(db, user_id, cached_only)
+    holdings = {h.id: h for h in list_for_user(db, user_id)}
+    valued = {v.id: v for v in result.summary.holdings if v.converted}
+    rates = result.rates
+    lot_list = [
+        (pos, lot)
+        for pos in result.summary.positions
+        for lot in pos.lots
+        if lot.currency != BASE_CURRENCY
+    ]
+    then = market.fx_on_many(
+        [(lot.currency, lot.purchase_date) for _, lot in lot_list if lot.purchase_date],
+        db,
+        not cached_only,
+    )
+    lots = [
+        FxLot(
+            holding_id=lot.holding_id,
+            symbol=pos.symbol,
+            name=pos.name,
+            currency=lot.currency,
+            cost=lot.cost,
+            value=lot.value,
+            value_pln=valued[lot.holding_id].current_value if lot.holding_id in valued else None,
+            purchase_date=lot.purchase_date,
+            rate_then=then.get((lot.currency, lot.purchase_date)) if lot.purchase_date else None,
+            rate_now=rates.get(lot.currency),
+            priced=lot.value_source != "cost",
+        )
+        for pos, lot in lot_list
+    ]
+
+    tickers = {
+        hid: quote_ticker(sym, holdings[hid].asset_class)
+        for hid in valued
+        if (sym := holdings[hid].symbol)
+    }
+    stock_tickers = [t for hid, t in tickers.items() if holdings[hid].asset_class == "stock"]
+    fund_tickers = [t for hid, t in tickers.items() if holdings[hid].asset_class == "etf"]
+    countries = market.company_countries(stock_tickers, db, not cached_only)
+    fund_info = market.fund_data_many(fund_tickers, db, not cached_only)
+    if not cached_only:
+        db.commit()  # persist FX rates, fund data and countries (global tables, no user data)
+
+    items = [
+        MarketItem(
+            tickers.get(hid),
+            holdings[hid].asset_class,
+            holdings[hid].currency,
+            v.current_value,
+            normalize_country(countries.get(tickers.get(hid, ""))),
+        )
+        for hid, v in valued.items()
+    ]
+    stocks = group_values(
+        (tickers[hid], holdings[hid].name, v.current_value)
+        for hid, v in valued.items()
+        if hid in tickers and holdings[hid].asset_class == "stock"
+    )
+    fund_values = group_values(
+        (tickers[hid], holdings[hid].name, v.current_value)
+        for hid, v in valued.items()
+        if hid in tickers and holdings[hid].asset_class == "etf"
+    )
+    funds = []
+    for ticker, (name, value) in fund_values.items():
+        data = fund_info.get(ticker)
+        funds.append(
+            LookFund(
+                ticker,
+                name,
+                value,
+                [LookHolding(x.symbol, x.name, x.weight_pct) for x in data.holdings]
+                if data
+                else None,
+                data.sectors if data else {},
+            )
+        )
+    fetched = [d.fetched_at for d in fund_info.values() if d is not None]
+    look = look_through(
+        [LookStock(t, n, v) for t, (n, v) in stocks.items()], funds, result.summary.total_value
+    )
+    by_currency = group_values(
+        (holdings[i].currency, "", v.current_value) for i, v in valued.items()
+    )
+    return InsightsResult(
+        empty=not holdings,
+        total_value=result.summary.total_value,
+        currency_effect=currency_effect(lots),
+        currency_exposure=currency_exposure({k: v for k, (_, v) in by_currency.items()}),
+        market_exposure=market_exposure(items),
+        look_through=look,
+        prices_as_of=result.prices_as_of,
+        fund_data_as_of=min(fetched) if fetched else None,
+        fx_missing=result.summary.fx_missing,
     )

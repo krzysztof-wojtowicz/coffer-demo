@@ -393,3 +393,230 @@ def test_summary_positions_are_per_user(auth_client, other_auth_client, monkeypa
     theirs = other_auth_client.get("/api/portfolio/summary").json()["positions"]
     assert len(mine) == 1 and len(mine[0]["lots"]) == 1 and mine[0]["quantity"] == "10"
     assert len(theirs) == 1 and len(theirs[0]["lots"]) == 1 and theirs[0]["quantity"] == "3"
+
+
+# --- add-portfolio-insights: GET /api/portfolio/insights ---
+# Response shape is not pinned by the spec; the checks look at the serialised sections
+# (currency_effect, currency_exposure, market_exposure, look_through) loosely.
+
+import json  # noqa: E402
+
+import requests  # noqa: E402
+
+INSIGHTS = "/api/portfolio/insights"
+
+
+def _hold(client, **kw):
+    body = {"quantity": "1", "purchase_price": "100.00", **kw}
+    r = client.post(BASE, json=body)
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def _section(body, name):
+    assert name in body, list(body)
+    return json.dumps(body[name], ensure_ascii=False)
+
+
+def _quote(fake, symbol, price, currency="PLN"):
+    fake.prices[symbol] = {"lastPrice": price, "previousClose": price, "currency": currency}
+
+
+def test_insights_requires_login(client):
+    assert client.get(INSIGHTS).status_code == 401
+
+
+def test_insights_empty_portfolio(auth_client, fake_yf_data):
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    text = json.dumps(r.json())
+    assert "AAPL" not in text
+    assert fake_yf_data.funds_calls == [] and fake_yf_data.history_calls == []
+
+
+def test_insights_currency_effect_usd_position(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    _quote(fake, "AAPL", 120.0, "USD")
+    _quote(fake, "USDPLN=X", 3.5)
+    fake.fx_history["USD"] = {dt.date(2026, 6, 2): "4.00"}
+    _hold(auth_client, name="Apple", symbol="AAPL", asset_class="stock", quantity="10",
+          purchase_price="100.00", currency="USD", purchase_date="2026-06-02")  # fmt: skip
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200, r.text
+    effect = _section(r.json(), "currency_effect")
+    assert "700.00" in effect and "-500.00" in effect
+    assert "700.0," not in effect
+
+
+def test_insights_lot_without_purchase_date_left_out_of_split(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    _quote(fake, "AAPL", 120.0, "USD")
+    _quote(fake, "USDPLN=X", 3.5)
+    _hold(auth_client, name="Apple", symbol="AAPL", asset_class="stock", quantity="10",
+          purchase_price="100.00", currency="USD")  # fmt: skip
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    effect = _section(r.json(), "currency_effect")
+    assert fake.history_calls == []  # no date, no FX lookup
+    assert "-500.00" not in effect and "700.00" not in effect
+    assert "4200.00" in effect  # its value is listed as "bez daty zakupu"
+
+
+def test_insights_currency_exposure_two_currencies(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    _quote(fake, "AAPL", 100.0, "USD")
+    _quote(fake, "USDPLN=X", 4.0)
+    _quote(fake, "PKN.WA", 100.0)
+    _hold(auth_client, name="Apple", symbol="AAPL", asset_class="stock", quantity="15",
+          purchase_price="100.00", currency="USD")  # fmt: skip
+    _hold(auth_client, name="Orlen", symbol="PKN.WA", asset_class="stock", quantity="40",
+          purchase_price="100.00")  # fmt: skip
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    exposure = _section(r.json(), "currency_exposure")
+    assert "USD" in exposure and "PLN" in exposure
+    assert "60.0" in exposure and "40.0" in exposure
+
+
+def test_insights_market_exposure_polish_stock_not_an_estimate(auth_client, fake_yf_data):
+    _quote(fake_yf_data, "PKN.WA", 100.0)
+    fake_yf_data.info["PKN.WA"] = {"country": "Poland"}
+    _hold(auth_client, name="Orlen", symbol="PKN.WA", asset_class="stock")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    market_exp = _section(r.json(), "market_exposure")
+    assert "Polska" in market_exp and "100.0" in market_exp
+    assert "szacunek" not in market_exp.lower()
+
+
+def test_insights_market_exposure_etf_is_an_estimate_with_dominant_market(
+    auth_client, fake_yf_data
+):
+    _quote(fake_yf_data, "SPY", 500.0)
+    fake_yf_data.funds["SPY"] = {"top": [("AAPL", "Apple Inc", 0.07)], "sectors": {}}
+    _hold(auth_client, name="SPDR S&P 500", symbol="SPY", asset_class="etf")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    market_exp = _section(r.json(), "market_exposure")
+    assert any(s in market_exp for s in ("Stany", "USA", "United States"))
+    assert "szacunek" in market_exp.lower() or "estimate" in market_exp.lower()
+    assert "dominant" in market_exp.lower()
+
+
+def test_insights_same_company_through_two_etfs(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    for sym in ("SPY", "IWDA.AS"):
+        _quote(fake, sym, 100.0)
+        _hold(auth_client, name=sym, symbol=sym, asset_class="etf", quantity="5")
+    fake.funds["SPY"] = {"top": [("AAPL", "Apple Inc", 0.06)], "sectors": {"technology": 0.3}}
+    fake.funds["IWDA.AS"] = {"top": [("AAPL", "Apple Inc", 0.07)], "sectors": {"technology": 0.2}}
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    look = _section(r.json(), "look_through")
+    assert look.count("Apple") >= 1
+    assert "6.5" in look  # (6% + 7%) / 2 funds of 50% each
+
+
+def test_insights_polish_etf_without_fund_data_does_not_hide_the_rest(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    _quote(fake, "SPY", 100.0)
+    _quote(fake, "ETFBW20TR.WA", 100.0)
+    fake.funds["SPY"] = {"top": [("AAPL", "Apple Inc", 0.06)], "sectors": {}}
+    _hold(auth_client, name="SPY", symbol="SPY", asset_class="etf")
+    _hold(auth_client, name="Beta WIG20", symbol="ETFBW20TR.WA", asset_class="etf")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    look = _section(r.json(), "look_through")
+    assert "ETFBW20TR.WA" in look
+    assert "Apple" in look
+
+
+def test_insights_offline_serves_cached_fx_and_fund_data(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    _quote(fake, "AAPL", 120.0, "USD")
+    _quote(fake, "USDPLN=X", 3.5)
+    _quote(fake, "SPY", 100.0)
+    fake.fx_history["USD"] = {dt.date(2026, 6, 2): "4.00"}
+    fake.funds["SPY"] = {"top": [("AAPL", "Apple Inc", 0.06)], "sectors": {}}
+    _hold(auth_client, name="Apple", symbol="AAPL", asset_class="stock", quantity="10",
+          purchase_price="100.00", currency="USD", purchase_date="2026-06-02")  # fmt: skip
+    _hold(auth_client, name="SPY", symbol="SPY", asset_class="etf")
+    assert auth_client.get(INSIGHTS).status_code == 200  # warms the caches
+    fake.fail = requests.exceptions.ConnectionError("down")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert "-500.00" in _section(body, "currency_effect")
+    assert "Apple" in _section(body, "look_through")
+
+
+def test_insights_never_include_another_users_holdings(
+    auth_client, other_auth_client, fake_yf_data
+):
+    _quote(fake_yf_data, "AAPL", 120.0, "USD")
+    _quote(fake_yf_data, "USDPLN=X", 3.5)
+    fake_yf_data.funds["SPY"] = {"top": [("MSFT", "Microsoft", 0.06)], "sectors": {}}
+    _quote(fake_yf_data, "SPY", 100.0)
+    _hold(other_auth_client, name="Apple", symbol="AAPL", asset_class="stock",
+          currency="USD", purchase_date="2026-06-02")  # fmt: skip
+    _hold(other_auth_client, name="SPY", symbol="SPY", asset_class="etf")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200
+    text = json.dumps(r.json())
+    assert "AAPL" not in text and "SPY" not in text and "Microsoft" not in text
+
+
+def test_insights_look_through_in_a_mixed_portfolio_sums_to_100(auth_client, fake_yf_data):
+    fake = fake_yf_data
+    _quote(fake, "SPY", 1000.0)
+    fake.funds["SPY"] = {"top": [("AAPL", "Apple Inc", 0.06)], "sectors": {}}
+    _hold(auth_client, name="SPY", symbol="SPY", asset_class="etf", purchase_price="1000.00")
+    _hold(auth_client, name="Gotówka", asset_class="cash", purchase_price="1000.00")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200, r.text
+    look = r.json()["look_through"]
+    apple = next(c for c in look["companies"] if c["symbol"] == "AAPL")
+    assert Decimal(apple["weight_pct"]) == Decimal("3.0")  # 6% of a 50% fund
+    companies = sum(Decimal(c["weight_pct"]) for c in look["companies"])
+    other = Decimal(look["other_in_funds_pct"])
+    cash = Decimal("50.0")  # non-fund assets
+    assert companies + other + cash == Decimal("100.0")
+
+
+def test_insights_position_without_quote_has_null_price_part_and_total_gain(
+    auth_client, fake_yf_data
+):
+    _quote(fake_yf_data, "USDPLN=X", 3.5)
+    fake_yf_data.fx_history["USD"] = {dt.date(2026, 6, 2): "4.00"}
+    _hold(auth_client, name="Nieznany", symbol="ZZZ", asset_class="stock", quantity="10",
+          purchase_price="100.00", currency="USD", purchase_date="2026-06-02")  # fmt: skip
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200, r.text
+    positions = r.json()["currency_effect"]["positions"]
+    assert positions, "the position is still listed"
+    assert positions[0]["price_part"] is None and positions[0]["total_gain"] is None
+
+
+def test_insights_fund_top_holdings_over_100_pct_still_sum_to_100(auth_client, fake_yf_data):
+    _quote(fake_yf_data, "SPY", 100.0)
+    fake_yf_data.funds["SPY"] = {
+        "top": [("AAPL", "Apple Inc", 0.6), ("MSFT", "Microsoft", 0.6)],
+        "sectors": {},
+    }
+    _hold(auth_client, name="SPY", symbol="SPY", asset_class="etf")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200, r.text
+    look = r.json()["look_through"]
+    total = sum(Decimal(c["weight_pct"]) for c in look["companies"])
+    total += Decimal(look["other_in_funds_pct"])
+    assert total == Decimal("100")  # exactly, no 100.1 or 99.9
+
+
+def test_insights_pln_only_portfolio_has_no_zero_currency_effect(auth_client, fake_yf_data):
+    _quote(fake_yf_data, "PKN.WA", 100.0)
+    _hold(auth_client, name="Orlen", symbol="PKN.WA", asset_class="stock")
+    r = auth_client.get(INSIGHTS)
+    assert r.status_code == 200, r.text
+    effect = r.json()["currency_effect"]
+    assert effect["positions"] == []
+    assert effect["price_part"] is None and effect["total_gain"] is None

@@ -1052,3 +1052,64 @@ def test_price_stats_invariants(closes):
     lo, hi, last = _stat(s, "min", "minimum"), _stat(s, "max", "maximum"), _stat(s, "last")
     assert lo == min(closes) and hi == max(closes) and last == closes[-1]
     assert lo <= last <= hi
+
+
+# --- add-portfolio-insights: coffer.analytics.exposure ---
+
+from coffer.analytics import exposure  # noqa: E402
+
+
+def test_fx_split_for_a_usd_position():
+    split = exposure.fx_split(D("10"), D("100"), D("120"), D("4.00"), D("3.50"))
+    assert split.price_part == D("700.00")
+    assert split.currency_part == D("-500.00")
+    assert split.price_part + split.currency_part == D("200.00")  # 4 200 - 4 000
+
+
+def test_fx_split_rounds_half_up_once_per_part():
+    split = exposure.fx_split(D("3"), D("1.01"), D("1.01"), D("4.001"), D("4.002"))
+    # currency part = 3 x 1.01 x 0.001 = 0.00303; price part = 0
+    assert split.price_part == D("0.00")
+    assert split.currency_part == D("0.00")
+    split = exposure.fx_split(D("1"), D("100"), D("100"), D("4.0000"), D("4.00005"))
+    assert split.currency_part == D("0.01")  # 0.005 -> half up
+
+
+@given(
+    q=st.decimals(min_value="0.01", max_value="1000", places=2),
+    p0=st.decimals(min_value="0.01", max_value="1000", places=2),
+    p1=st.decimals(min_value="0.01", max_value="1000", places=2),
+    r0=st.decimals(min_value="0.5", max_value="10", places=4),
+    r1=st.decimals(min_value="0.5", max_value="10", places=4),
+)
+def test_fx_split_parts_add_up_to_gain_at_historical_cost(q, p0, p1, r0, r1):
+    split = exposure.fx_split(q, p0, p1, r0, r1)
+    total = q * p1 * r1 - q * p0 * r0
+    # each part is rounded once, so the sum is off by at most one cent
+    assert abs(split.price_part + split.currency_part - total) <= D("0.01")
+
+
+def test_currency_exposure_two_currencies():
+    shares = {s.name: s for s in exposure.currency_exposure({"USD": D("6000"), "PLN": D("4000")})}
+    assert shares["USD"].share_pct == D("60.0")
+    assert shares["PLN"].share_pct == D("40.0")
+
+
+def test_currency_exposure_empty_portfolio():
+    assert not exposure.currency_exposure({})
+
+
+def test_every_index_exposure_row_sums_to_100():
+    assert exposure.INDEX_EXPOSURE
+    for key, row in exposure.INDEX_EXPOSURE.items():
+        assert sum(row.values()) == D("100"), key
+
+
+def test_fund_index_points_only_at_known_indices():
+    assert exposure.FUND_INDEX
+    assert set(exposure.FUND_INDEX.values()) <= set(exposure.INDEX_EXPOSURE)
+    assert {"VWCE.DE", "SPY", "ETFBW20TR.WA"} <= set(exposure.FUND_INDEX)
+
+
+def test_index_exposure_has_as_of_date():
+    assert isinstance(exposure.INDEX_EXPOSURE_AS_OF, date)

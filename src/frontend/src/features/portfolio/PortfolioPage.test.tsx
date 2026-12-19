@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -99,15 +99,53 @@ const summary = {
   fx_missing: [] as string[],
 }
 
+const emptyInsights = {
+  empty: true,
+  total_value: '0.00',
+  currency_effect: {
+    positions: [],
+    price_part: '0.00',
+    currency_part: '0.00',
+    total_gain: '0.00',
+    undated_value: '0.00',
+    undated_holding_ids: [],
+    no_rate_holding_ids: [],
+  },
+  currency_exposure: [],
+  market_exposure: { countries: [], dominant: null, as_of: '2026-12-01' },
+  look_through: { companies: [], sectors: [], other_in_funds_pct: '0.0', no_data: [] },
+  prices_as_of: null,
+  fund_data_as_of: null,
+  fx_missing: [],
+  source: 'yfinance',
+}
+const filledInsights = {
+  ...emptyInsights,
+  empty: false,
+  total_value: '1000.00',
+  currency_exposure: [{ name: 'PLN', value: '1000.00', share_pct: '100.0', estimated: false }],
+  market_exposure: {
+    countries: [
+      { name: 'United States', value: '720.00', share_pct: '72.0', estimated: true },
+      { name: 'Polska', value: '280.00', share_pct: null, estimated: false },
+    ],
+    dominant: 'United States',
+    as_of: '2026-12-01',
+  },
+}
+
 let posts: Request[]
 let summaryBody: unknown
+let insightsBody: unknown
 
 beforeEach(() => {
   posts = []
   summaryBody = summary
+  insightsBody = { ...emptyInsights, empty: false }
   h.handler = (req) => {
     const path = new URL(req.url).pathname
     if (path === '/api/portfolio/summary') return json(summaryBody)
+    if (path === '/api/portfolio/insights') return json(insightsBody)
     if (path === '/api/portfolio/holdings' && req.method === 'POST') {
       posts.push(req)
       return json(holding, 201)
@@ -415,6 +453,39 @@ describe('PortfolioPage', () => {
       purchase_date: null,
       manual_value: '500000',
       note: null,
+    })
+  })
+
+  describe('Analiza portfela', () => {
+    it('pusty portfel: komunikat i przycisk dodawania pozycji otwiera formularz', async () => {
+      insightsBody = emptyInsights
+      const user = renderPage()
+      const section = await screen.findByRole('region', { name: 'Analiza portfela' })
+      expect(await within(section).findByText('Nie ma jeszcze czego analizować.')).toBeTruthy()
+      expect(screen.queryByLabelText(/^Nazwa/)).toBeNull()
+      await user.click(within(section).getByRole('button', { name: 'Dodaj pozycję' }))
+      expect(await screen.findByLabelText(/^Nazwa/)).toBeTruthy()
+    })
+
+    it('szacowany udział ma znaczek "szacunek", dokładny nie', async () => {
+      insightsBody = filledInsights
+      renderPage()
+      const list = await screen.findByRole('list', { name: 'Ekspozycja rynkowa' })
+      const us = within(list).getByText('Stany Zjednoczone').closest('li')!
+      expect(within(us).getByText('szacunek')).toBeTruthy()
+      const pln = within(
+        await screen.findByRole('list', { name: 'Ekspozycja walutowa' }),
+      ).getByText('PLN').closest('li')!
+      expect(within(pln).queryByText('szacunek')).toBeNull()
+    })
+
+    it('nieznany udział pokazuje "–", nie 0', async () => {
+      insightsBody = filledInsights
+      renderPage()
+      const list = await screen.findByRole('list', { name: 'Ekspozycja rynkowa' })
+      const poland = within(list).getByText('Polska').closest('li')!
+      expect(within(poland).getByText('–')).toBeTruthy()
+      expect(poland.textContent).not.toMatch(/0[,.]0\s*%|\b0\s*%/)
     })
   })
 })
