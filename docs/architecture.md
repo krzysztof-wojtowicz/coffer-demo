@@ -106,7 +106,7 @@ flowchart LR
         portfolio["coffer.portfolio"]
         market["coffer.market<br/>service, scheduler"]
         advisor["coffer.advisor<br/>llm, tools, loop, runs, mcp, guard"]
-        analytics["coffer.analytics<br/>(pure: month, trend,<br/>net_worth, portfolio, allocation (target, gap), shares, ...)"]
+        analytics["coffer.analytics<br/>(pure: month, trend,<br/>net_worth, portfolio, allocation (target, gap), exposure, shares, ...)"]
         core["coffer.core<br/>config, db, money, months, origin"]
     end
 
@@ -158,7 +158,7 @@ flowchart LR
 
 An arrow means "imports / uses". `import-linter` enforces ten contracts: **"Analytics is pure"** (`coffer.analytics` may not import `sqlalchemy`, `fastapi` or `coffer.core.db`), eight **"<module> does not read other modules' models"** contracts (a module may not import another module's `models`) and **"No module imports the advisor"**. Modules use each other only through `service.py` or public `analytics` dataclasses; all routers import `coffer.accounts.deps.CurrentUser` by convention. `portfolio` loads `market.service` lazily so it works without market data.
 
-**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of eight read-only tools (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to `COFFER_ADVISOR_MAX_TOOL_ROUNDS`, then a final call without tools. `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
+**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of nine read-only tools (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `portfolio_insights`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to `COFFER_ADVISOR_MAX_TOOL_ROUNDS`, then a final call without tools. `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
 
 **Stream flow.** `POST /api/advisor/messages` validates first (404 / 409 / 422 / 503, no chat is created on failure), closes the request's DB session, then streams Server-Sent Events from a generator that uses short-lived sessions.
 
@@ -205,6 +205,19 @@ sequenceDiagram
 **Sources.** `sources.py` builds the "Źródła" list of an answer from its internet tool calls, never from the model's text: pages the model fetched, or else the URLs the tools returned (news items, `source_url`), each with a date. They are derived when a message is loaded and sent in the `done` event as `sources`. `GET /api/advisor/status` also lists `mcp_servers` and `builtin_tools` ("Co potrafi Stocky?"), and the advanced view has `usage.servers` (calls, failed, blocked per server).
 
 Endpoints under `/api/advisor`: `status`, `chats` (list, get, patch, delete), `chats/{id}/stop`, `chats/{id}/advanced`, `messages`. Stopped or broken answers are kept with status `stopped` / `failed`; on startup, `streaming` messages are marked `failed`.
+
+**Portfolio insights** (`add-portfolio-insights`, F24, F31). The "Analiza portfela" section of the Portfolio page is one call, `GET /api/portfolio/insights` (`CurrentUser`, filtered by `user_id`), served by `portfolio.service.insights(db, user_id, cached_only)`.
+- `analytics.exposure` (pure, `Decimal`; percents half-up to 0.1) has: `currency_effect` (price part `q*(p1-p0)*r1` plus currency part `q*p0*(r1-r0)`; lots without a purchase date or rate are counted apart), `currency_exposure`, `market_exposure` (built-in `INDEX_EXPOSURE` / `FUND_INDEX` tables with an as-of date, then the listing country from the symbol suffix; table and listing-country shares are marked estimates) and `look_through`. Look-through weights are percents of the **whole portfolio**: companies (direct stocks plus top holdings of each fund, matched by symbol, else by normalised name) + `other_in_funds` (fund value outside the top holdings) + funds without data + other assets (cash, bonds, ...) add up to 100. The existing portfolio totals are untouched.
+- Three **global caches** in `market` (no user data), read and written on the caller's session; the caller commits:
+
+| Cache | Key | Refresh |
+|---|---|---|
+| `fx_daily_rates` | currency + requested day | never (past rates do not change); a miss fetches the Yahoo `<CCY>PLN=X` history and uses the last earlier trading day within 5 days, never a later one |
+| `fund_data_cache` | fund symbol | 7 days; "no data" is cached too |
+| `company_country_cache` | stock symbol | 7 days; an unknown country (NULL) is cached too |
+
+- **Parallel fetch:** misses of one call run in a thread pool (`market.service._gather`, at most 8 workers), each fetch under its own `_with_timeout`. An unreachable source keeps serving the stale row, and a failed cache read or write only logs a warning.
+- **Offline:** with `cached_only=True` nothing is fetched or written. The page uses `cached_only=False`. The advisor tool `portfolio_insights` always uses `cached_only=True`, so a chat answer makes no network call and agrees with the page. Its result carries `prices_as_of`, `fund_data_as_of` and `estimate` flags; percent fields end in `_pct`, so the privacy guard reads them as percentages.
 
 ---
 
@@ -396,6 +409,23 @@ erDiagram
         int text_offset
         varchar status "ok, error"
     }
+    fx_daily_rates {
+        varchar currency PK "3"
+        date rate_date PK "requested day"
+        numeric rate_to_pln "NUMERIC(20,8)"
+        date trading_date "day the rate is from"
+        timestamptz fetched_at
+    }
+    fund_data_cache {
+        varchar symbol PK "20"
+        jsonb payload "top holdings, sectors or no_data"
+        timestamptz fetched_at
+    }
+    company_country_cache {
+        varchar symbol PK "20"
+        varchar country "80, NULL = unknown"
+        timestamptz fetched_at
+    }
     market_quotes {
         varchar symbol PK "20"
         date quote_date PK
@@ -407,4 +437,4 @@ erDiagram
     }
 ```
 
-Money is `NUMERIC(14,2)` mapped to `Decimal`; `holdings.quantity` and `market_quotes.price` are `NUMERIC(20,8)` (units and instrument prices, not amounts). Every user-data table has `user_id` with `ON DELETE CASCADE`, so deleting an account is one `DELETE FROM users`. `categories` and `market_quotes` are global and hold no personal data. Migrations, known issues and the planned direction: [data-model.md](data-model.md).
+Money is `NUMERIC(14,2)` mapped to `Decimal`; `holdings.quantity` and `market_quotes.price` are `NUMERIC(20,8)` (units and instrument prices, not amounts). Every user-data table has `user_id` with `ON DELETE CASCADE`, so deleting an account is one `DELETE FROM users`. `categories`, `market_quotes`, `fx_daily_rates`, `fund_data_cache` and `company_country_cache` are global and hold no personal data. Migrations, known issues and the planned direction: [data-model.md](data-model.md).

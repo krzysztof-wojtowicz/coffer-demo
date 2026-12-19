@@ -1342,6 +1342,109 @@ def test_snapshot_and_portfolio_tool_make_no_network_calls_and_write_no_quotes(
     assert market._quote_cache == {} and market._fx_cache == {}
 
 
+# --- add-portfolio-insights: portfolio_insights tool ---
+
+
+def _warm_insights(client, fake, *, with_usd=True, with_etf=True) -> None:
+    """Fill the global caches through the page endpoint, then cut the network."""
+    fake.prices["AAPL"] = {"lastPrice": 120.0, "previousClose": 120.0, "currency": "USD"}
+    fake.prices["USDPLN=X"] = {"lastPrice": 3.5, "currency": "PLN"}
+    fake.prices["SPY"] = {"lastPrice": 100.0, "previousClose": 100.0, "currency": "PLN"}
+    fake.fx_history["USD"] = {dt.date(2026, 6, 2): "4.00"}
+    fake.funds["SPY"] = {"top": [("AAPL", "Apple Inc", 0.06)], "sectors": {}}
+    if with_usd:
+        r = client.post(
+            "/api/portfolio/holdings",
+            json={"name": "Apple", "symbol": "AAPL", "asset_class": "stock", "quantity": "10",
+                  "purchase_price": "100.00", "currency": "USD",
+                  "purchase_date": "2026-06-02"},
+        )  # fmt: skip
+        assert r.status_code == 201
+    if with_etf:
+        r = client.post(
+            "/api/portfolio/holdings",
+            json={"name": "SPDR", "symbol": "SPY", "asset_class": "etf", "quantity": "1",
+                  "purchase_price": "100.00"},
+        )  # fmt: skip
+        assert r.status_code == 201
+    assert client.get("/api/portfolio/insights").status_code == 200
+
+
+def _cut_network(monkeypatch) -> list[str]:
+    import yfinance
+
+    from coffer.market import service as market
+
+    market.clear_cache()
+    calls: list[str] = []
+
+    def boom(symbol, *a, **k):
+        calls.append(symbol)
+        raise AssertionError("network access from the portfolio_insights tool")
+
+    monkeypatch.setattr(yfinance, "Ticker", boom)
+    return calls
+
+
+def _tool_message_text(request) -> str:
+    return "\n".join(m["content"] for m in request.messages if m["role"] == "tool")
+
+
+def test_portfolio_insights_dominant_market_question(
+    auth_client, llm, fake_yf_data, monkeypatch
+) -> None:
+    _warm_insights(auth_client, fake_yf_data, with_usd=False)
+    calls = _cut_network(monkeypatch)
+    llm.turns = [tool_turn("portfolio_insights", {}), text_turn("Głównie USA (szacunek).")]
+    code, events, _ = send(auth_client, "Na jakim rynku jestem najbardziej wystawiony?")
+    assert code == 200
+    res = one(events, "tool_result")
+    assert res["status"] == "ok"
+    payload = json.dumps(res["result"], ensure_ascii=False)
+    assert any(s in payload for s in ("Stany", "USA", "United States"))
+    assert "szacunek" in payload.lower() or "estimate" in payload.lower()
+    assert any(s in _tool_message_text(llm.requests[1]) for s in ("Stany", "USA", "United"))
+    assert one(events, "done")["status"] == "complete"
+    assert calls == []
+
+
+def test_portfolio_insights_currency_effect_question(
+    auth_client, llm, fake_yf_data, monkeypatch
+) -> None:
+    _warm_insights(auth_client, fake_yf_data, with_etf=False)
+    calls = _cut_network(monkeypatch)
+    llm.turns = [tool_turn("portfolio_insights", {}), text_turn("Straciłeś 500,00 zł.")]
+    code, events, _ = send(auth_client, "Ile straciłem na kursie dolara?")
+    assert code == 200
+    res = one(events, "tool_result")
+    assert res["status"] == "ok"
+    payload = json.dumps(res["result"], ensure_ascii=False)
+    assert "-500.00" in payload and "700.00" in payload  # strings from analytics (N04)
+    assert "-500.00" in _tool_message_text(llm.requests[1])
+    assert calls == []
+
+
+def test_portfolio_insights_tool_is_listed_and_labelled(auth_client, llm, fake_yf_data) -> None:
+    llm.turns = [tool_turn("portfolio_insights", {}), text_turn("ok")]
+    events = send(auth_client, "Analiza")[1]
+    cid = chat_id_of(events)
+    tc = auth_client.get(f"/api/advisor/chats/{cid}").json()["messages"][1]["tool_calls"][0]
+    assert tc["name"] == "portfolio_insights" and tc["label"] == "Analizuję portfel"
+    assert tc["status"] == "ok"
+
+
+def test_portfolio_insights_reads_only_the_current_users_data(
+    auth_client, other_auth_client, llm, fake_yf_data, monkeypatch
+) -> None:
+    _warm_insights(other_auth_client, fake_yf_data)
+    _cut_network(monkeypatch)
+    llm.turns = [tool_turn("portfolio_insights", {}), text_turn("ok")]
+    res = one(send(auth_client, "Analiza portfela")[1], "tool_result")
+    assert res["status"] == "ok"
+    payload = json.dumps(res["result"], ensure_ascii=False)
+    assert "AAPL" not in payload and "SPY" not in payload and "-500.00" not in payload
+
+
 # --- Real Ollama (skipped when it is not running) ---
 
 

@@ -68,7 +68,9 @@ def _clean_db(test_engine) -> Iterator[None]:
         conn.execute(
             text(
                 "TRUNCATE users, auth_sessions, transactions, import_drafts, "
-                "investment_profiles, market_quotes "
+                "investment_profiles, market_quotes, fx_daily_rates, "
+                "fund_data_cache, "
+                "company_country_cache "
                 "RESTART IDENTITY CASCADE"
             )
         )
@@ -209,6 +211,12 @@ class FakeYF:
         self.fail_symbols: dict[str, Exception] = {}
         self.quote_calls: list[str] = []
         self.reachable = True
+        self.fx_history: dict[str, dict[dt.date, Any]] = {}
+        self.funds: dict[str, dict[str, Any]] = {}
+        self.info: dict[str, dict[str, Any]] = {}
+        self.history_calls: list[str] = []
+        self.funds_calls: list[str] = []
+        self.info_calls: list[str] = []
 
     def ticker(self, symbol: str) -> Any:
         fake = self
@@ -236,3 +244,77 @@ def fake_yf(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeYF]:
     market.clear_cache()
     yield fake
     market.clear_cache()
+
+
+@pytest.fixture
+def fake_yf_data(fake_yf: FakeYF, monkeypatch: pytest.MonkeyPatch, test_engine) -> Iterator[FakeYF]:
+    """`fake_yf` plus daily FX history, fund data and company info (add-portfolio-insights).
+
+    fake_yf.fx_history: "USD" -> {date: close}; fake_yf.funds: symbol -> {"top": [(sym, name,
+    fraction)], "sectors": {name: fraction}}; fake_yf.info: symbol -> dict. Missing fund
+    raises like yfinance ("No Fund data found"). `fake_yf.fail` also fails these calls.
+    """
+    import pandas as pd
+
+    fake = fake_yf
+    base_ticker = fake.ticker
+
+    def ticker(symbol: str) -> Any:
+        inner = base_ticker(symbol)
+
+        class _Funds:
+            def __init__(self, spec: dict[str, Any]) -> None:
+                self.top_holdings = pd.DataFrame(
+                    {
+                        "Name": [n for _, n, _ in spec["top"]],
+                        "Holding Percent": [w for _, _, w in spec["top"]],
+                    },
+                    index=pd.Index([s for s, _, _ in spec["top"]], name="Symbol"),
+                )
+                self.sector_weightings = dict(spec.get("sectors", {}))
+                self.asset_classes = {}
+
+        class _Ticker:
+            @property
+            def fast_info(self) -> Any:
+                return inner.fast_info
+
+            @property
+            def info(self) -> dict[str, Any]:
+                fake.info_calls.append(symbol)
+                if fake.fail is not None:
+                    raise fake.fail
+                return dict(fake.info.get(symbol, {}))
+
+            @property
+            def funds_data(self) -> Any:
+                fake.funds_calls.append(symbol)
+                if fake.fail is not None:
+                    raise fake.fail
+                if symbol not in fake.funds:
+                    from yfinance.exceptions import YFDataException
+
+                    raise YFDataException(f"No Fund data found for symbol: {symbol}")
+                return _Funds(fake.funds[symbol])
+
+            def history(self, *args: Any, **kwargs: Any) -> Any:
+                fake.history_calls.append(symbol)
+                if fake.fail is not None:
+                    raise fake.fail
+                series = fake.fx_history.get(symbol.removesuffix("PLN=X"), {})
+                start, end = kwargs.get("start"), kwargs.get("end")
+                days = sorted(
+                    d
+                    for d in series
+                    if (start is None or d >= dt.date.fromisoformat(str(start)[:10]))
+                    and (end is None or d < dt.date.fromisoformat(str(end)[:10]))
+                )
+                return pd.DataFrame(
+                    {"Close": [float(series[d]) for d in days]},
+                    index=pd.DatetimeIndex([pd.Timestamp(d) for d in days]),
+                )
+
+        return _Ticker()
+
+    monkeypatch.setattr(yfinance, "Ticker", ticker)
+    yield fake

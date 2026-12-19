@@ -21,6 +21,7 @@ import {
   type PositionSortDir,
   type PositionSortKey,
 } from './list'
+import { InsightsSection } from './InsightsSection'
 import { HoldingForm, portfolioErrorMessage } from './HoldingForm'
 import {
   ASSET_CLASSES,
@@ -368,6 +369,12 @@ export function PortfolioPage() {
           </div>
           <SummaryTiles s={s} />
           <Allocation s={s} />
+          <InsightsSection
+            onAdd={() => {
+              setEditing(null)
+              setFormOpen(true)
+            }}
+          />
           <PositionsCard
             s={s}
             holdings={holdings.data ?? []}

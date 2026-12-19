@@ -6,6 +6,7 @@ export type Holding = components['schemas']['HoldingOut']
 export type HoldingCreate = components['schemas']['HoldingCreate']
 export type HoldingUpdate = components['schemas']['HoldingUpdate']
 export type PortfolioSummary = components['schemas']['PortfolioSummaryOut']
+export type PortfolioInsights = components['schemas']['PortfolioInsightsOut']
 export type AssetClass = Holding['asset_class']
 
 export const ASSET_CLASSES: AssetClass[] = [
@@ -34,6 +35,17 @@ export function usePortfolioSummary() {
     queryKey: ['portfolio', 'summary'],
     queryFn: async () => {
       const { data, error } = await api.GET('/api/portfolio/summary')
+      if (error) throw error
+      return data
+    },
+  })
+}
+
+export function usePortfolioInsights() {
+  return useQuery({
+    queryKey: ['portfolio', 'insights'],
+    queryFn: async () => {
+      const { data, error } = await api.GET('/api/portfolio/insights')
       if (error) throw error
       return data
     },

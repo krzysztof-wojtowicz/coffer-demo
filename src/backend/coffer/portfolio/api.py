@@ -12,6 +12,7 @@ from coffer.portfolio.schemas import (
     HoldingOut,
     HoldingUpdate,
     HoldingValuationOut,
+    PortfolioInsightsOut,
     PortfolioSummaryOut,
     PositionLotOut,
     PositionOut,
@@ -48,6 +49,11 @@ def delete_holding(holding_id: int, user: CurrentUser, db: DbSession) -> Respons
     if not service.delete(db, user.id, holding_id):
         raise HTTPException(status_code=404, detail=NOT_FOUND)
     return Response(status_code=204)
+
+
+@router.get("/insights", response_model=PortfolioInsightsOut)
+def get_insights(user: CurrentUser, db: DbSession) -> PortfolioInsightsOut:
+    return PortfolioInsightsOut.model_validate(asdict(service.insights(db, user.id)))
 
 
 @router.get("/summary", response_model=PortfolioSummaryOut)

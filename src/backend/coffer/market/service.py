@@ -11,6 +11,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
@@ -592,3 +593,316 @@ def search_symbols(query: str, limit: int = 5) -> list[SymbolMatch]:
                 )
             )
     return matches[:limit]
+
+
+# ---- portfolio insights: historical FX, fund composition, company country ----
+# Global caches (no user data). Network fetches of one call run in parallel, each with its own
+# `_with_timeout`; database reads and writes stay on the caller's thread and session.
+
+FX_LOOKBACK_DAYS = 5
+FUND_MAX_AGE = timedelta(days=7)
+PROFILE_MAX_AGE = timedelta(days=7)
+WEIGHT_PLACES = Decimal("0.0001")
+MAX_WORKERS = 8
+
+
+def _gather[K, V](func: Callable[[K], V], keys: Sequence[K]) -> dict[K, V | Exception]:
+    """Run `func` for every key in worker threads; an error becomes the value."""
+    if not keys:
+        return {}
+
+    def safe(key: K) -> V | Exception:
+        try:
+            return func(key)
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, len(keys))) as pool:
+        return dict(zip(keys, pool.map(safe, keys), strict=True))
+
+
+def _fetch_fx_history(pair: str, start: date, end: date) -> list[tuple[date, Decimal]]:
+    """Daily closes of a Yahoo FX pair in [start, end]. Errors propagate."""
+    import yfinance as yf
+
+    frame = _with_timeout(
+        lambda: yf.Ticker(pair).history(
+            start=start.isoformat(), end=(end + timedelta(days=1)).isoformat(), interval="1d"
+        )
+    )
+    points = []
+    for index, value in frame["Close"].items():
+        rate = _to_decimal(value)
+        if rate is not None and rate > 0:
+            points.append((index.date(), rate))  # type: ignore[attr-defined]
+    return sorted(points)
+
+
+def _fx_row(
+    db: "Session", ccy: str, start: date, end: date, exact: bool = False
+) -> tuple[date, Decimal] | None:
+    """Stored rate asked for on `end` (`exact`), else the one from the latest trading day in
+    [start, end]; errors degrade to None."""
+    from sqlalchemy import select
+
+    from coffer.market.models import FxDailyRate
+
+    try:
+        with db.begin_nested():
+            row = db.scalars(
+                select(FxDailyRate)
+                .where(
+                    FxDailyRate.currency == ccy,
+                    FxDailyRate.rate_date == end
+                    if exact
+                    else FxDailyRate.trading_date.between(start, end),
+                )
+                .order_by(FxDailyRate.trading_date.desc())
+                .limit(1)
+            ).first()
+    except Exception:
+        log.warning("fx_daily_rates read failed", exc_info=True)
+        return None
+    return (row.rate_date, row.rate_to_pln) if row is not None else None
+
+
+def _fx_store(db: "Session", ccy: str, day: date, trading_day: date, rate: Decimal) -> None:
+    """Cache under the requested day, so a weekend request hits its own row next time."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    from coffer.market.models import FxDailyRate
+
+    values = {
+        "currency": ccy,
+        "rate_date": day,
+        "trading_date": trading_day,
+        "rate_to_pln": rate,
+        "fetched_at": datetime.now(UTC),
+    }
+    try:
+        with db.begin_nested():
+            db.execute(insert(FxDailyRate).values(**values).on_conflict_do_nothing())
+    except Exception:
+        log.warning("fx_daily_rates write failed", exc_info=True)
+
+
+def fx_on_many(
+    pairs: Sequence[tuple[str, date]], db: "Session | None" = None, fetch: bool = True
+) -> dict[tuple[str, date], Decimal | None]:
+    """PLN per 1 unit of each currency on each day, or on the last earlier trading day within
+    5 days; None when unknown or unreachable (never raises, never a later day).
+
+    An exact stored day wins. Without `fetch` the nearest earlier stored day is used. With
+    `fetch` anything but an exact hit goes to the source (in parallel) and the rate is stored
+    under the requested day, with its trading day, once the day is older than 5 days (a
+    recent rate may still be revised). Past rates never change, so rows never expire. The
+    caller commits.
+    """
+    out: dict[tuple[str, date], Decimal | None] = {}
+    todo: dict[tuple[str, date], tuple[str, date]] = {}  # normalised key -> caller's key
+    for ccy_raw, on in dict.fromkeys(pairs):
+        ccy = ccy_raw.strip().upper()
+        key = (ccy_raw, on)
+        if not ccy.isalpha() or len(ccy) != 3:
+            out[key] = None
+            continue
+        if ccy == "PLN":
+            out[key] = Decimal("1")
+            continue
+        earliest = on - timedelta(days=FX_LOOKBACK_DAYS)
+        exact = _fx_row(db, ccy, on, on, exact=True) if db is not None else None
+        if exact is not None:
+            out[key] = exact[1]
+        elif not fetch:
+            near = _fx_row(db, ccy, earliest, on) if db is not None else None
+            out[key] = near[1] if near else None
+        else:
+            todo[(ccy, on)] = key
+    fetched = _gather(
+        lambda k: _fetch_fx_history(f"{k[0]}PLN=X", k[1] - timedelta(days=FX_LOOKBACK_DAYS), k[1]),
+        list(todo),
+    )
+    for (ccy, on), points in fetched.items():
+        key = todo[(ccy, on)]
+        found = [] if isinstance(points, Exception) else [p for p in points if p[0] <= on]
+        if isinstance(points, Exception):
+            log.warning("fx history unavailable for %s", ccy, exc_info=points)
+        if not found:
+            out[key] = None
+            continue
+        day, raw = found[-1]
+        rate = raw.quantize(FX_PLACES, rounding=ROUND_HALF_UP)
+        # A rate for today (intraday) or a recent weekend is not final yet: keep refetching.
+        if db is not None and on < _today() - timedelta(days=FX_LOOKBACK_DAYS):
+            _fx_store(db, ccy, on, day, rate)
+        out[key] = rate
+    return out
+
+
+def fx_on(
+    currency: str, on: date, db: "Session | None" = None, fetch: bool = True
+) -> Decimal | None:
+    """Single-pair `fx_on_many`."""
+    return fx_on_many([(currency, on)], db, fetch)[(currency, on)]
+
+
+@dataclass(frozen=True)
+class FundHolding:
+    symbol: str | None
+    name: str
+    weight_pct: Decimal  # of the fund
+
+
+@dataclass(frozen=True)
+class FundData:
+    symbol: str
+    holdings: list[FundHolding]  # top holdings only
+    sectors: dict[str, Decimal]  # sector -> % of the fund
+    fetched_at: datetime
+
+
+def _fetch_fund_payload(symbol: str) -> dict[str, Any] | None:
+    """Top holdings and sectors from the source; None when it has no fund data."""
+    import yfinance as yf
+
+    def read() -> tuple[Any, Any]:
+        data = yf.Ticker(symbol).funds_data
+        return data.top_holdings, data.sector_weightings
+
+    try:
+        top, sectors = _with_timeout(read)
+    except Exception as exc:
+        if "No Fund data" in str(exc):  # yfinance raises RuntimeError for non-funds
+            return None
+        if _is_unknown_symbol_error(exc) and _source_reachable():
+            return None
+        raise
+    holdings = []
+    for sym, row in top.iterrows() if top is not None else []:
+        weight = _to_decimal(row.get("Holding Percent"))
+        if weight is not None and weight > 0:
+            holdings.append(
+                {
+                    "symbol": str(sym).strip().upper() or None,
+                    "name": _text(row.get("Name"), 120) or str(sym),
+                    "weight_pct": str((weight * 100).quantize(WEIGHT_PLACES)),
+                }
+            )
+    sector_map = {
+        str(k): str((w * 100).quantize(WEIGHT_PLACES))
+        for k, v in (sectors or {}).items()
+        if (w := _to_decimal(v)) is not None and w > 0
+    }
+    if not holdings and not sector_map:
+        return None
+    return {"holdings": holdings, "sectors": sector_map}
+
+
+def _parse_fund(symbol: str, payload: dict[str, Any], fetched_at: datetime) -> FundData | None:
+    if payload.get("no_data"):
+        return None
+    return FundData(
+        symbol,
+        [
+            FundHolding(h["symbol"], h["name"], Decimal(h["weight_pct"]))
+            for h in payload.get("holdings", [])
+        ],
+        {k: Decimal(v) for k, v in payload.get("sectors", {}).items()},
+        fetched_at,
+    )
+
+
+def _cache_read[T](db: "Session", model: type[T], key: str) -> T | None:
+    try:
+        with db.begin_nested():
+            return db.get(model, key)
+    except Exception:
+        log.warning("%s read failed", model.__tablename__, exc_info=True)  # type: ignore[attr-defined]
+        return None
+
+
+def _cache_write(db: "Session", model: Any, key: str, row: Any, **values: Any) -> None:
+    try:
+        with db.begin_nested():
+            if row is None:
+                db.add(model(symbol=key, **values))
+            else:
+                for k, v in values.items():
+                    setattr(row, k, v)
+    except Exception:
+        log.warning("%s write failed", model.__tablename__, exc_info=True)
+
+
+def fund_data_many(
+    symbols: Sequence[str], db: "Session", fetch: bool = True
+) -> dict[str, FundData | None]:
+    """Top holdings and sector split per fund; None when the source has no data for it.
+
+    Cached in `fund_data_cache` for 7 days, a fund without data too, so it is not retried on
+    every page load. An unreachable source keeps serving the stale row. The caller commits.
+    """
+    from coffer.market.models import FundDataCache
+
+    rows: dict[str, FundDataCache | None] = {}
+    todo: list[str] = []
+    for raw in symbols:
+        sym = normalize_symbol(raw)
+        if sym is None or sym in rows:
+            continue
+        rows[sym] = _cache_read(db, FundDataCache, sym)
+        row = rows[sym]
+        if fetch and (row is None or datetime.now(UTC) - row.fetched_at >= FUND_MAX_AGE):
+            todo.append(sym)
+    out: dict[str, FundData | None] = {
+        sym: _parse_fund(sym, r.payload, r.fetched_at) if r else None for sym, r in rows.items()
+    }
+    for sym, payload in _gather(_fetch_fund_payload, todo).items():
+        if isinstance(payload, Exception):
+            log.warning("fund data unavailable for %s", sym, exc_info=payload)
+            continue  # keep the stale row
+        stored, now = payload or {"no_data": True}, datetime.now(UTC)
+        _cache_write(db, FundDataCache, sym, rows[sym], payload=stored, fetched_at=now)
+        out[sym] = _parse_fund(sym, stored, now)
+    return out
+
+
+def fund_data(symbol: str, db: "Session", fetch: bool = True) -> FundData | None:
+    """Single-fund `fund_data_many`."""
+    sym = normalize_symbol(symbol)
+    return fund_data_many([symbol], db, fetch).get(sym) if sym else None
+
+
+def _fetch_country(symbol: str) -> str | None:
+    profile = company_profile(symbol)
+    return profile.country if profile else None
+
+
+def company_countries(
+    symbols: Sequence[str], db: "Session", fetch: bool = True
+) -> dict[str, str | None]:
+    """Company country per symbol from `company_country_cache` (7 days, "unknown" cached too).
+
+    Same pattern as `fund_data_many`: parallel fetch, stale row on source errors, caller commits.
+    """
+    from coffer.market.models import CompanyCountryCache
+
+    rows: dict[str, CompanyCountryCache | None] = {}
+    todo: list[str] = []
+    for raw in symbols:
+        sym = normalize_symbol(raw)
+        if sym is None or sym in rows:
+            continue
+        rows[sym] = _cache_read(db, CompanyCountryCache, sym)
+        row = rows[sym]
+        if fetch and (row is None or datetime.now(UTC) - row.fetched_at >= PROFILE_MAX_AGE):
+            todo.append(sym)
+    out = {sym: r.country if r else None for sym, r in rows.items()}
+    for sym, country in _gather(_fetch_country, todo).items():
+        if isinstance(country, Exception):
+            log.warning("company profile unavailable for %s", sym, exc_info=country)
+            continue
+        _cache_write(
+            db, CompanyCountryCache, sym, rows[sym], country=country, fetched_at=datetime.now(UTC)
+        )
+        out[sym] = country
+    return out
