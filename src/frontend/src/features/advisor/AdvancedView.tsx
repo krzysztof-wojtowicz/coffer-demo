@@ -56,6 +56,28 @@ function Overview({ data }: { data: ChatAdvanced }) {
           </table>
         )}
       </Card>
+      {(u.specialists?.length ?? 0) > 0 && (
+        <Card title={t.specialistsTitle}>
+          <table className="w-full text-sm">
+            <thead className="text-left text-xs text-muted">
+              <tr>
+                <th>{t.specialist}</th>
+                <th>{t.delegations}</th>
+                <th>{t.llmCalls}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {u.specialists.map((x) => (
+                <tr key={x.name} data-testid="specialist-stat">
+                  <td>{pl.advisor.specialists[x.name as 'analyst' | 'explorer'] ?? x.name}</td>
+                  <td>{x.delegations}</td>
+                  <td>{x.llm_calls}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      )}
       {(u.servers?.length ?? 0) > 0 && (
         <Card title={t.servers}>
           <table className="w-full text-sm">
@@ -90,6 +112,9 @@ const blockReason = (r: unknown) => {
   return o.reason ?? o.error ?? ''
 }
 
+const who = (s: string | null | undefined) =>
+  s ? (pl.advisor.specialists[s as 'analyst' | 'explorer'] ?? s) : t.coordinator
+
 function Timeline({ data }: { data: ChatAdvanced }) {
   // LLM call n precedes the tool calls it requested, so tool rows follow their llm_call_id.
   return (
@@ -102,7 +127,8 @@ function Timeline({ data }: { data: ChatAdvanced }) {
             </span>{' '}
             <span className="font-mono text-xs text-muted">
               {c.model} · {c.prompt_tokens}+{c.completion_tokens} tok · {seconds(c.total_ms)}
-            </span>
+            </span>{' '}
+            <span className="text-xs text-muted">{who(c.specialist)}</span>
           </div>
           {data.tool_calls
             .filter((tc) => tc.llm_call_id === c.id)
@@ -114,7 +140,7 @@ function Timeline({ data }: { data: ChatAdvanced }) {
                 >
                   {tc.status === 'ok' ? '✓' : tc.status === 'blocked' ? '🛡' : '✗'}
                 </span>{' '}
-                {t.toolCall}: <span className="font-mono">{tc.name}</span>{' '}
+                <span className="text-xs text-muted">{who(tc.specialist)}</span> {t.toolCall}: <span className="font-mono">{tc.name}</span>{' '}
                 {tc.status === 'blocked' && (
                   <>
                     <span className="text-warning">{pl.advisor.toolBlocked}</span>{' '}
@@ -160,7 +186,8 @@ function Raw({ calls }: { calls: LlmCallRow[] }) {
       {calls.map((c) => (
         <details key={c.id} className="rounded bg-surface p-3">
           <summary className="cursor-pointer text-sm font-medium">
-            {t.llmCall} #{c.seq} <span className="font-mono text-xs text-muted">{c.model}</span>
+            {t.llmCall} #{c.seq} <span className="font-mono text-xs text-muted">{c.model}</span>{' '}
+            <span className="text-xs text-muted">{who(c.specialist)}</span>
           </summary>
           <div className="mt-3 space-y-3">
             <Json title={t.request} value={c.request} />

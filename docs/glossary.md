@@ -33,6 +33,9 @@ One term, one meaning. Polish UI names are in parentheses.
 | **"Szacunek"** (estimate) | Mark on market exposure taken from the built-in index table or the listing country, not from the company's own country. It carries the table's as-of date. |
 | **Stocky** | The app's cockatoo mascot and the name of the AI assistant. |
 | **Advisor** (Doradca) | The module and navbar tab (`/doradca`) with the chat with Stocky, run on a local LLM (Ollama). Read-only: it never changes user data. |
+| **Coordinator** (koordynator) | Stocky's role in an answer: it answers simple questions itself and delegates the rest, then writes the answer the user sees from the specialists' reports. |
+| **Specialist** (specjalista) | An agent Stocky delegates to, with its own prompt and tool subset and no chat history: "Analityk" (user data, calculations) and "Eksplorator" (market data, web). |
+| **Delegation** (delegacja) | One `ask_analyst` / `ask_explorer` call: a task goes to a specialist and its report comes back. Shown as a row with the specialist's tool calls nested inside; at most 3 per answer. |
 | **Tool call** | A request from the model to run one read-only function (month summary, transaction search, calculator…). Shown in the chat as a collapsible row with arguments, status, duration and result. |
 | **Snapshot** | The compact summary of the user's data (profile, last full month, net worth, top positions) that starts every conversation, so Stocky can answer simple questions without tools. |
 | **MCP server** | A separate process that offers tools to the model over the Model Context Protocol. Stocky uses `stockatoo-market` (ours, market data) and `fetch` (web pages), configured in `mcp_servers.json`. |

@@ -5,7 +5,7 @@ import { pl } from '../../i18n/pl'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallRow } from './ToolCallRow'
 import { Sources } from './Sources'
-import type { MessageStatus, Source, ToolCall } from './queries'
+import { groupByParent, type MessageStatus, type Source, type ToolCall } from './queries'
 
 export type Part = { kind: 'text'; text: string } | { kind: 'tool'; call: ToolCall }
 
@@ -42,15 +42,16 @@ export function AssistantMessage({
   sources?: Source[]
   working?: boolean
 }) {
+  const { top, children } = groupByParent(toolCalls)
   return (
     <div data-testid="assistant-message" className="flex gap-3">
       <StockyAvatar animated={working} />
       <div className="min-w-0 flex-1 space-y-2 rounded-md bg-surface p-3">
         <p className="text-xs font-semibold text-accent">{pl.advisor.name}</p>
         {thinking && <ThinkingBlock text={thinking} />}
-        {splitAtOffsets(text, toolCalls).map((p, i) =>
+        {splitAtOffsets(text, top).map((p, i) =>
           p.kind === 'tool' ? (
-            <ToolCallRow key={p.call.call_id} call={p.call} />
+            <ToolCallRow key={p.call.call_id} call={p.call} nested={children.get(p.call.call_id)} />
           ) : (
             <div key={i} className={md}>
               <Markdown

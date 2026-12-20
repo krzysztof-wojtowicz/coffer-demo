@@ -967,6 +967,10 @@ export interface components {
             eval_ms: number;
             /** Status */
             status: string;
+            /** Specialist */
+            specialist: string | null;
+            /** Parent Call Id */
+            parent_call_id: string | null;
             /**
              * Created At
              * Format: date-time
@@ -1361,6 +1365,22 @@ export interface components {
              */
             fetched_at: string;
         };
+        /** SpecialistInfoOut */
+        SpecialistInfoOut: {
+            /** Label */
+            label: string;
+            /** Tools */
+            tools: components["schemas"]["ToolInfoOut"][];
+        };
+        /** SpecialistStatOut */
+        SpecialistStatOut: {
+            /** Name */
+            name: string;
+            /** Delegations */
+            delegations: number;
+            /** Llm Calls */
+            llm_calls: number;
+        };
         /** StatusOut */
         StatusOut: {
             /** Available */
@@ -1381,6 +1401,11 @@ export interface components {
              * @default []
              */
             builtin_tools: components["schemas"]["ToolInfoOut"][];
+            /**
+             * Specialists
+             * @default []
+             */
+            specialists: components["schemas"]["SpecialistInfoOut"][];
         };
         /** TargetOut */
         TargetOut: {
@@ -1429,6 +1454,10 @@ export interface components {
             duration_ms: number;
             /** Text Offset */
             text_offset: number;
+            /** Specialist */
+            specialist: string | null;
+            /** Parent Call Id */
+            parent_call_id: string | null;
             /**
              * Created At
              * Format: date-time
@@ -1546,6 +1575,8 @@ export interface components {
             tools: components["schemas"]["ToolStatOut"][];
             /** Servers */
             servers: components["schemas"]["ServerStatOut"][];
+            /** Specialists */
+            specialists: components["schemas"]["SpecialistStatOut"][];
         };
         /** UserOut */
         UserOut: {

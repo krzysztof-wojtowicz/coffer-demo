@@ -3,9 +3,11 @@
 import json
 import queue
 import threading
-from collections.abc import Generator, Iterator
+from collections.abc import Callable, Generator, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
+
+from pydantic import ValidationError
 
 from coffer.advisor import guard
 from coffer.advisor.llm import LLM, ChatRequest, Chunk, Final, LLMError, Stats, ToolRequest
@@ -33,6 +35,8 @@ class ToolStarted:
     label: str
     args: dict[str, Any]
     source: str
+    specialist: str | None = None  # who made the call; None for the coordinator
+    parent_call_id: str | None = None  # the delegation a specialist's call belongs to
 
 
 @dataclass(frozen=True)
@@ -44,6 +48,8 @@ class ToolFinished:
     status: str
     duration_ms: int
     result: dict[str, Any]
+    specialist: str | None = None
+    parent_call_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -55,6 +61,8 @@ class LlmCallEnded:
     response: dict[str, Any]
     stats: Stats
     status: str  # "ok" | "error"
+    specialist: str | None = None
+    parent_call_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -62,6 +70,9 @@ class Finished:
     status: str  # "complete" | "stopped" | "failed"
     error: str | None = None
 
+
+# Runs a delegation: yields the specialist's events and returns what the coordinator sees.
+Delegate = Callable[[str, str, str], Generator["Event", None, ToolOutcome]]
 
 Event = ThinkingDelta | TextDelta | ToolStarted | ToolFinished | LlmCallEnded | Finished
 
@@ -78,11 +89,14 @@ def run(
     max_rounds: int,
     cancel: threading.Event,
     taint: guard.Taint | None = None,
+    delegate: Delegate | None = None,
+    temperature: float | None = None,
 ) -> Generator[Event]:
     """Runs until the model answers in text only, `cancel` is set, or the LLM fails.
 
     `messages` is extended in place with the tool exchange of the answer. `taint` is what the
     privacy guard keeps out of internet tools; it grows with every user-data tool result.
+    `delegate` runs the tools whose `specialist` is set (only the coordinator has those).
     """
     taint = guard.Taint() if taint is None else taint
     schemas = [t.schema() for t in registry.values()]
@@ -94,6 +108,7 @@ def run(
             schemas if with_tools else [],
             think,
             num_ctx,
+            temperature,
         )
         text, thinking = "", ""
         final = Final()
@@ -161,7 +176,10 @@ def run(
             if cancel.is_set():
                 yield Finished("stopped")
                 return
-            yield from _run_tool(ctx, registry, requested, messages, taint)
+            yield from _run_tool(ctx, registry, requested, messages, taint, delegate)
+        if cancel.is_set():  # a stopped delegation must not start another LLM call
+            yield Finished("stopped")
+            return
     yield Finished("complete")  # unreachable: the last round has no tools
 
 
@@ -195,6 +213,7 @@ def _run_tool(
     requested: ToolRequest,
     messages: list[dict[str, Any]],
     taint: guard.Taint,
+    delegate: Delegate | None,
 ) -> Iterator[Event]:
     tool = registry.get(requested.name)
     source = tool.source if tool else "builtin"
@@ -204,7 +223,7 @@ def _run_tool(
     if verdict.blocked:  # never reaches the server; the model gets the reason and can rephrase
         outcome = ToolOutcome("blocked", {"error": "blocked", "reason": verdict.reason}, 0)
     else:
-        outcome = call(registry, ctx, requested.name, requested.args)
+        outcome = yield from _execute(ctx, registry, requested, delegate)
         if source == "builtin" and outcome.full is not None and requested.name != "get_quote":
             taint.add_result(outcome.full)  # uncut: a truncated result still shows the model data
     yield ToolFinished(
@@ -223,3 +242,19 @@ def _run_tool(
             "content": json.dumps(outcome.result, ensure_ascii=False),
         }
     )
+
+
+def _execute(
+    ctx: ToolContext,
+    registry: dict[str, Tool],
+    requested: ToolRequest,
+    delegate: Delegate | None,
+) -> Generator[Event, None, ToolOutcome]:
+    tool = registry.get(requested.name)
+    if tool is None or not tool.specialist or delegate is None:
+        return call(registry, ctx, requested.name, requested.args)
+    try:
+        task = tool.params.model_validate(requested.args).task  # type: ignore[attr-defined]
+    except ValidationError:
+        return call(registry, ctx, requested.name, requested.args)  # reports the bad arguments
+    return (yield from delegate(tool.specialist, task, requested.call_id))

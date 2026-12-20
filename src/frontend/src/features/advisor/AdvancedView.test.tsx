@@ -210,4 +210,59 @@ describe('AdvancedView', () => {
     expect(await screen.findByText('Wywołania LLM')).toBeTruthy()
     expect(screen.queryByText('stockatoo-market')).toBeNull()
   })
+
+  describe('with specialists', () => {
+    const delegated = {
+      ...advanced,
+      usage: {
+        ...advanced.usage,
+        llm_calls: 4,
+        specialists: [
+          { name: 'analyst', delegations: 1, llm_calls: 2 },
+          { name: 'explorer', delegations: 2, llm_calls: 3 },
+        ],
+      },
+      llm_calls: [
+        call(1, 1, 'qwen3.5:9b', 100, 10, 1000, { specialist: null, parent_call_id: null }),
+        call(2, 2, 'qwen3.5:9b', 50, 5, 500, { specialist: 'analyst', parent_call_id: 'd1' }),
+      ],
+      tool_calls: [
+        { ...advanced.tool_calls[0], id: 1, call_id: 'd1', name: 'ask_analyst', source: 'specialist', specialist: null, parent_call_id: null },
+        { ...advanced.tool_calls[0], id: 2, llm_call_id: 2, call_id: 'a1', specialist: 'analyst', parent_call_id: 'd1' },
+      ],
+    }
+
+    it('Stats with a delegation: the overview lists each specialist with delegations and LLM calls', async () => {
+      h.handler = () => json(delegated)
+      renderView()
+      const rows = await screen.findAllByTestId('specialist-stat')
+      expect(screen.getByText('Specjaliści')).toBeTruthy()
+      expect(rows.map((r) => within(r).getAllByRole('cell').map((c) => c.textContent))).toEqual([
+        ['Analityk', '1', '2'],
+        ['Eksplorator', '2', '3'],
+      ])
+    })
+
+    it('timeline and raw view label each call with its specialist or "Koordynator"', async () => {
+      h.handler = () => json(delegated)
+      renderView()
+      await userEvent.click(await screen.findByRole('tab', { name: 'Oś czasu' }))
+      const items = screen.getAllByRole('listitem')
+      expect(items[0].textContent).toContain('Koordynator')
+      expect(items[1].textContent).toContain('Analityk')
+      await userEvent.click(screen.getByRole('tab', { name: 'Surowe' }))
+      const summaries = screen.getAllByText(/Wywołanie LLM/).map((e) => e.closest('summary')!.textContent!)
+      expect(summaries[0]).toContain('Koordynator')
+      expect(summaries[1]).toContain('Analityk')
+    })
+
+    it('an old chat without specialist fields has no specialist table and labels calls as coordinator', async () => {
+      renderView()
+      expect(await screen.findByText('Wywołania LLM')).toBeTruthy()
+      expect(screen.queryByTestId('specialist-stat')).toBeNull()
+      expect(screen.queryByText('Specjaliści')).toBeNull()
+      await userEvent.click(screen.getByRole('tab', { name: 'Oś czasu' }))
+      expect(screen.getAllByRole('listitem')[0].textContent).toContain('Koordynator')
+    })
+  })
 })

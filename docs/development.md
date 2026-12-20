@@ -54,11 +54,11 @@ Log in at <http://localhost:5173> with `demo@coffer.local` / `coffer-demo-2026`.
 ### Advisor (Ollama)
 Optional: the app and tests run without it, but the "Doradca" chat needs it.
 1. Install Ollama from <https://ollama.com> and start it (`ollama serve`; the desktop app does this itself).
-2. `ollama pull qwen3:8b` (the default; any installed model that supports tool calling shows up in the model picker).
-3. Run `make migrate` so migration `0013` creates the advisor tables.
+2. `ollama pull qwen3:8b` (the default; `qwen3.5:9b` also works; any installed model that supports tool calling shows up in the model picker).
+3. Run `make migrate` so migrations `0013` and `0016` create the advisor tables and the specialist columns.
 4. Open "Doradca" in the app. If Ollama is down, the page shows "Stocky jest offline" and saved chats stay readable.
 
-All other advisor tests use a scripted fake LLM. The one test marked `ollama` does a real round trip and is skipped when Ollama is unreachable: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m ollama"`.
+All other advisor tests use a scripted fake LLM. The tests marked `ollama` do real round trips and are skipped when Ollama is unreachable; with delegation they are slow, so for a quick run use `make test-backend ARGS='-m "not ollama"'`. To run them: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m ollama"`.
 
 ### MCP servers (market data, web pages)
 Stocky uses MCP servers listed in `src/backend/mcp_servers.json`; they start with the API. `make setup` pre-fetches the pinned `mcp-server-fetch` with `uvx` (needs the internet once; offline, that server is just unavailable). Web search (`search`) is `enabled: false`: the `duckduckgo-mcp-server` spike hit bot detection and returned nothing. Run migration `0014` (`make migrate`) for the `blocked` status.
@@ -67,7 +67,7 @@ Try our market server on its own with `make mcp-market` (stdio). To connect a cl
 - MCP Inspector: `npx @modelcontextprotocol/inspector make mcp-market`
 - Claude Desktop: add a server to `claude_desktop_config.json` with `command` `uv` and `args` `["run", "--directory", "<repo>/src/backend", "python", "-m", "coffer.market.mcp_server"]`; it appears as `stockatoo-market`.
 
-Tests: the fake MCP server (`tests/advisor/fake_mcp_server.py`) runs over real stdio, so they need no internet. Two smoke tests are marked `internet` (and also need Ollama with `qwen3:8b`); they are skipped otherwise: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m 'ollama or internet'"`.
+Tests: the fake MCP server (`tests/advisor/fake_mcp_server.py`) runs over real stdio, so they need no internet. Two smoke tests are marked `internet` (and also need Ollama with the default model); they are skipped otherwise: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m 'ollama or internet'"`.
 
 ## 4. Troubleshooting
 

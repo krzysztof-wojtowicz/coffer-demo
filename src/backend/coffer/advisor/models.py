@@ -93,6 +93,8 @@ class LlmCall(Base):
     load_ms: Mapped[int] = mapped_column(Integer, server_default="0")
     eval_ms: Mapped[int] = mapped_column(Integer, server_default="0")
     status: Mapped[str] = mapped_column(String(16), server_default="ok")
+    specialist: Mapped[str | None] = mapped_column(String(32))  # None: the coordinator's call
+    parent_call_id: Mapped[str | None] = mapped_column(String(64))  # the delegation it ran for
     created_at: Mapped[dt.datetime] = _now()
 
 
@@ -113,11 +115,13 @@ class ToolCall(Base):
     llm_call_id: Mapped[int] = mapped_column(ForeignKey("advisor_llm_calls.id", ondelete="CASCADE"))
     call_id: Mapped[str] = mapped_column(String(64))
     name: Mapped[str] = mapped_column(String(100))
-    source: Mapped[str] = mapped_column(String(100))  # "builtin" or "mcp:<server>"
+    source: Mapped[str] = mapped_column(String(100))  # builtin | specialist | mcp:<server>
     args: Mapped[dict[str, Any]] = mapped_column(JSONB)
     result: Mapped[dict[str, Any]] = mapped_column(JSONB)
     status: Mapped[str] = mapped_column(String(16))
     duration_ms: Mapped[int] = mapped_column(Integer)
     # Length of the message text when the call started, so the UI renders the row in place.
     text_offset: Mapped[int] = mapped_column(Integer, server_default="0")
+    specialist: Mapped[str | None] = mapped_column(String(32))
+    parent_call_id: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[dt.datetime] = _now()
