@@ -2967,3 +2967,485 @@ def test_two_searches_number_passages_continuously_and_citation_picks_one(
     assert len(sources) == 1
     assert (sources[0]["act"], sources[0]["unit"]) == (p2[0]["act"], p2[0]["unit"])
     assert sources[0]["source_url"] == p2[0]["source_url"]
+
+
+# --- add-analyst-sandbox: run_python (docker faked at subprocess.run in advisor.sandbox) ---
+
+CAPTION_CODE = "from stocky import chart\nchart.line([1, 2], [3, 4])\nchart.save()"
+PNG = b"\x89PNG\r\n\x1a\nfake-chart-bytes"
+
+
+class FakePopen:
+    """The `docker run` process: stdin collects the payload, stdout serves the runner's JSON."""
+
+    def __init__(self, fake: "FakeDocker", argv: list[str]) -> None:
+        import io
+        import threading
+
+        self.fake, self.argv = fake, argv
+        self.returncode: int | None = None
+        self.killed = threading.Event()
+        self.stdin = self
+        self.written = b""
+        self.stdout = self
+        self._buf = io.BytesIO()
+        self.mode = "ok"
+
+    # stdin
+    def write(self, data: bytes) -> int:
+        self.written += data
+        return len(data)
+
+    def close(self) -> None:
+        self.fake.payloads.append(json.loads(self.written))
+        self._buf = __import__("io").BytesIO(self.fake.next_stdout(self))
+
+    # stdout
+    def read(self, n: int = -1) -> bytes:
+        if self.mode == "timeout":
+            self.killed.wait(30)  # blocks like a program that never ends, until kill()
+            return b""
+        for _ in range(500):  # the payload is written by another thread
+            if self.written and self._buf.getvalue() is not None and self.fake.fed(self):
+                break
+            time.sleep(0.01)
+        return self._buf.read(n)
+
+    def wait(self, timeout=None) -> int:
+        self.returncode = 137 if self.mode in ("oom", "timeout", "big") else 0
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed.set()
+        self.fake.popen_killed.append(self.argv)
+
+
+class FakeDocker:
+    """Stands in for the docker CLI: `subprocess.run` for inspect/kill, `Popen` for `run`."""
+
+    def __init__(self) -> None:
+        self.state = "up"  # "up" | "no_docker" | "no_image"
+        self.outputs: list = []  # per `docker run`: dict, "timeout", "oom" or "big"
+        self.argvs: list[list[str]] = []
+        self.payloads: list[dict] = []
+        self.kills: list[list[str]] = []
+        self.popen_killed: list[list[str]] = []
+        self._fed: set[int] = set()
+        self._modes: dict[int, str] = {}
+
+    def fed(self, proc: FakePopen) -> bool:
+        return id(proc) in self._fed
+
+    def next_stdout(self, proc: FakePopen) -> bytes:
+        import base64
+
+        out = self.outputs.pop(0) if self.outputs else {"png_b64": None, "text": "", "error": None}
+        proc.mode = out if isinstance(out, str) else "ok"
+        self._fed.add(id(proc))
+        if out == "big":
+            return b"x" * 1_600_000
+        if isinstance(out, str):
+            return b""
+        out = dict(out)
+        if out.get("png") is not None:
+            out["png_b64"] = base64.b64encode(out.pop("png")).decode()
+        out.pop("png", None)
+        return json.dumps({"png_b64": None, "text": "", "error": None, **out}).encode()
+
+    def popen(self, argv, **kw) -> FakePopen:
+        assert argv[:2] == ["docker", "run"], argv
+        if self.state == "no_docker":
+            raise FileNotFoundError("docker")
+        assert kw.get("stdin") is not None and kw.get("stdout") is not None
+        self.argvs.append(list(argv))
+        return FakePopen(self, list(argv))
+
+    def __call__(self, argv, *args, **kw):
+        import subprocess
+
+        if not argv or argv[0] != "docker":
+            raise AssertionError(f"unexpected subprocess: {argv}")
+        done = subprocess.CompletedProcess
+        if argv[1:3] == ["image", "inspect"]:
+            self.argvs.append(list(argv))
+            if self.state == "no_docker":
+                raise FileNotFoundError("docker")
+            return done(argv, 0 if self.state == "up" else 1, b"[]", b"")
+        assert argv[1] == "kill", argv
+        self.argvs.append(list(argv))
+        self.kills.append(list(argv))
+        return done(argv, 0, b"", b"")
+
+    def runs(self) -> list[list[str]]:
+        return [a for a in self.argvs if a[1] == "run"]
+
+
+def _reset_sandbox_cache() -> None:
+    from coffer.advisor import sandbox
+
+    for name in dir(sandbox):
+        if "cache" not in name.lower() or name.startswith("__"):
+            continue
+        obj = getattr(sandbox, name)
+        if hasattr(obj, "cache_clear"):
+            obj.cache_clear()
+        elif isinstance(obj, (dict, list, set)):
+            obj.clear()
+        elif obj is not None and not callable(obj) and not isinstance(obj, (str, int, float)):
+            setattr(sandbox, name, None)
+        elif isinstance(obj, (int, float)) and not isinstance(obj, bool):
+            setattr(sandbox, name, None)
+
+
+@pytest.fixture
+def docker(monkeypatch):
+    from coffer.advisor import sandbox
+
+    fake = FakeDocker()
+    _reset_sandbox_cache()
+    monkeypatch.setattr(sandbox.subprocess, "run", fake)
+    monkeypatch.setattr(sandbox.subprocess, "Popen", fake.popen)
+    monkeypatch.setattr(sandbox, "OUTER_TIMEOUT_S", 0.3)  # keeps the timeout test fast
+    yield fake
+    _reset_sandbox_cache()
+
+
+def _chart_turns(*codes: str, final="Gotowe.") -> list:
+    return [
+        *(tool_turn("run_python", {"code": c}, call_id=f"p{i}") for i, c in enumerate(codes, 1)),
+        text_turn("Raport."),
+    ]
+
+
+def _analyst_specs(client) -> dict:
+    return {t["name"]: t for t in _legal_specs(client)["analyst"]["tools"]}
+
+
+def _chart_rows(db: Session) -> list:
+    db.expire_all()
+    rows = db.execute(sql_text("SELECT id, user_id, tool_call_id FROM advisor_charts"))
+    return list(rows.all())
+
+
+def test_custom_chart_is_drawn_stored_and_shown(auth_client, llm, docker, db, user) -> None:
+    docker.outputs = [{"png": PNG, "text": "tygodnie: 52"}]
+    llm.turns = delegate(
+        "ask_analyst", "Wykres wydatków na jedzenie", _chart_turns(CAPTION_CODE)
+    ) + [text_turn("Oto wykres.")]
+    code, events, _ = send(auth_client, "Pokaż moje wydatki na jedzenie tydzień po tygodniu w 2026")
+    assert code == 200
+    res = result_of(events, "p1")
+    assert res["status"] == "ok" and isinstance(res["chart_id"], int)
+    assert res["result"]["chart"] is True and res["result"]["text"] == "tygodnie: 52"
+    assert "png" not in json.dumps(res["result"]).lower()
+    assert PNG.decode("latin-1") not in json.dumps(res)
+    img = auth_client.get(f"/api/advisor/charts/{res['chart_id']}")
+    assert img.status_code == 200 and img.headers["content-type"] == "image/png"
+    assert img.content == PNG
+    assert "no-store" in img.headers["cache-control"]
+    assert img.headers["x-content-type-options"] == "nosniff"
+    # saved chat carries the same chart on the nested tool call, the code is its argument
+    cid = chat_id_of(events)
+    msg = auth_client.get(f"/api/advisor/chats/{cid}").json()["messages"][1]
+    inner = [c for c in msg["tool_calls"] if c["name"] == "run_python"]
+    assert [c["chart_id"] for c in inner] == [res["chart_id"]]
+    assert inner[0]["args"] == {"code": CAPTION_CODE} and inner[0]["label"] == "Wykres z kodu"
+    assert [r.user_id for r in _chart_rows(db)] == [user.id]
+    # the model never gets the bytes
+    assert "fake-chart-bytes" not in json.dumps([m for r in llm.requests for m in r.messages])
+    assert "png_b64" not in json.dumps([m for r in llm.requests for m in r.messages])
+
+
+def test_sandbox_data_has_no_identity_and_only_the_current_user(
+    auth_client, llm, docker, db, user, make_user, category_id
+) -> None:
+    other = make_user(email="inny@example.com")
+    food = category_id("Jedzenie")
+    add_tx(db, user, dt.date(2026, 10, 7), "-12.34", food)
+    add_tx(db, other, dt.date(2026, 10, 7), "-99.99", food)
+    docker.outputs = [{"png": PNG}]
+    llm.turns = via("ask_analyst", _chart_turns("print(1)")[:-1], text_turn("ok"))
+    send(auth_client, "Wykres")
+    (payload,) = docker.payloads
+    assert payload["code"] == "print(1)"
+    blob = json.dumps(payload["data"], ensure_ascii=False)
+    assert "-12.34" in blob and "99.99" not in blob
+    assert user.email not in blob and "haslo12345" not in blob and "inny@example.com" not in blob
+    assert "user_id" not in blob and "email" not in blob
+
+
+def test_sandbox_runs_with_the_isolation_flags_and_no_shell(auth_client, llm, docker) -> None:
+    docker.outputs = [{"png": PNG}]
+    llm.turns = via("ask_analyst", _chart_turns("print(1)")[:-1], text_turn("ok"))
+    send(auth_client, "Wykres")
+    (argv,) = docker.runs()
+    joined = " ".join(argv)
+    assert argv[:2] == ["docker", "run"]
+    for flag in ("--rm", "--read-only", "--cap-drop ALL", "--cpus 1", "--pids-limit 64",
+                 "--memory 512m", "--memory-swap 512m", "--user 65534:65534",
+                 "--security-opt no-new-privileges", "--network none"):  # fmt: skip
+        assert flag in joined, flag
+    assert argv[-1].startswith("stockatoo-sandbox:")
+
+
+def test_failed_program_is_shown_failed_and_a_fixed_one_succeeds(
+    auth_client, llm, docker, db
+) -> None:
+    docker.outputs = [
+        {"error": "Traceback (most recent call last):\nNameError: name 'x' is not defined"},
+        {"png": PNG, "text": "ok"},
+    ]
+    llm.turns = delegate("ask_analyst", "Wykres", _chart_turns("print(x)", CAPTION_CODE)) + [
+        text_turn("Poprawiony wykres.")
+    ]
+    code, events, _ = send(auth_client, "Narysuj wykres")
+    assert code == 200
+    bad, good = result_of(events, "p1"), result_of(events, "p2")
+    assert bad["status"] == "error" and "NameError" in json.dumps(bad["result"])
+    assert not bad.get("chart_id")
+    assert good["status"] == "ok" and good["chart_id"]
+    # the analyst's second request carries the end of the error
+    assert "NameError" in json.dumps([m for m in llm.requests[2].messages], ensure_ascii=False)
+    assert len(_chart_rows(db)) == 1
+    assert one(events, "done")["status"] == "complete"
+
+
+def test_only_the_analyst_is_offered_run_python(auth_client, llm, docker, knowledge_on) -> None:
+    llm.turns = (
+        delegate("ask_analyst", "a", [text_turn("r")])
+        + delegate("ask_explorer", "e", [text_turn("r")], call_id="d2")
+        + delegate("ask_legal", "l", [text_turn("r")], call_id="d3")
+        + [text_turn("Koniec.")]
+    )
+    send(auth_client, "Pytanie")
+    offered_by_request = [tool_names(r) for r in llm.requests]
+    holders = [i for i, names in enumerate(offered_by_request) if "run_python" in names]
+    assert len(holders) == 1
+    assert "get_month_summary" in offered_by_request[holders[0]]  # that one is the analyst's
+    assert "run_python" not in offered_by_request[0]  # Stocky
+
+
+def test_docker_not_running_hides_the_tool_and_says_so_in_the_panel(
+    auth_client, llm, docker
+) -> None:
+    docker.state = "no_docker"
+    tool = _analyst_specs(auth_client)["run_python"]
+    assert tool["status"] == "unavailable" and tool["reason"] == "Uruchom Dockera"
+    llm.turns = delegate("ask_analyst", "Wykres", [text_turn("Wykres jest niedostępny.")]) + [
+        text_turn("Wykres jest teraz niedostępny.")
+    ]
+    code, events, _ = send(auth_client, "Narysuj wykres")
+    assert code == 200 and one(events, "done")["status"] == "complete"
+    assert all("run_python" not in tool_names(r) for r in llm.requests)
+    assert not docker.runs()
+
+
+def test_missing_image_hides_the_tool_with_the_build_hint(auth_client, llm, docker) -> None:
+    docker.state = "no_image"
+    tool = _analyst_specs(auth_client)["run_python"]
+    assert tool["status"] == "unavailable"
+    assert tool["reason"] == "Zbuduj obraz: `make sandbox-image`"
+    llm.turns = delegate("ask_analyst", "Wykres", [text_turn("r")]) + [text_turn("ok")]
+    send(auth_client, "Narysuj wykres")
+    assert all("run_python" not in tool_names(r) for r in llm.requests)
+
+
+def test_available_sandbox_is_listed_in_the_panel_without_a_reason(auth_client, docker) -> None:
+    tool = _analyst_specs(auth_client)["run_python"]
+    assert tool["label"] == "Wykres z kodu"
+    assert tool.get("status", "available") == "available" and not tool.get("reason")
+    others = {n: t for n, t in _analyst_specs(auth_client).items() if n != "run_python"}
+    assert all(t.get("status") in (None, "available") for t in others.values())
+
+
+def test_other_users_chart_is_404(auth_client, other_auth_client, llm, docker) -> None:
+    docker.outputs = [{"png": PNG}]
+    llm.turns = via("ask_analyst", _chart_turns("print(1)")[:-1], text_turn("ok"))
+    chart_id = result_of(send(auth_client, "Wykres")[1], "p1")["chart_id"]
+    assert other_auth_client.get(f"/api/advisor/charts/{chart_id}").status_code == 404
+    assert auth_client.get(f"/api/advisor/charts/{chart_id}").status_code == 200
+
+
+def test_chart_endpoint_unknown_id_is_404_and_needs_login(auth_client) -> None:
+    assert auth_client.get("/api/advisor/charts/999999").status_code == 404
+    assert TestClient(app).get("/api/advisor/charts/1").status_code == 401
+
+
+def test_deleting_a_chat_deletes_its_charts(auth_client, llm, docker, db) -> None:
+    docker.outputs = [{"png": PNG}, {"png": PNG}]
+    llm.turns = via("ask_analyst", _chart_turns("print(1)", "print(2)")[:-1], text_turn("ok"))
+    events = send(auth_client, "Dwa wykresy")[1]
+    ids = [result_of(events, f"p{i}")["chart_id"] for i in (1, 2)]
+    assert len(_chart_rows(db)) == 2
+    assert auth_client.delete(f"/api/advisor/chats/{chat_id_of(events)}").status_code == 204
+    assert _chart_rows(db) == []
+    assert all(auth_client.get(f"/api/advisor/charts/{i}").status_code == 404 for i in ids)
+
+
+def test_deleting_the_account_deletes_its_charts_and_keeps_others(
+    auth_client, other_auth_client, llm, docker, db
+) -> None:
+    docker.outputs = [{"png": PNG}, {"png": PNG}]
+    llm.turns = via("ask_analyst", _chart_turns("print(1)")[:-1], text_turn("ok")) + via(
+        "ask_analyst", _chart_turns("print(2)")[:-1], text_turn("ok")
+    )
+    send(auth_client, "Wykres A")
+    send(other_auth_client, "Wykres B")
+    assert len(_chart_rows(db)) == 2
+    r = auth_client.request("DELETE", "/api/auth/account", json={"password": "haslo12345"})
+    assert r.status_code == 204
+    assert len(_chart_rows(db)) == 1
+
+
+def test_amount_in_the_text_comes_from_the_spending_tool_not_the_program(
+    auth_client, llm, docker, db, user, category_id
+) -> None:
+    seed_spending(db, user, category_id)
+    docker.outputs = [{"png": PNG, "text": "suma: 999999.99"}]
+    args = {"from_month": "2026-10", "to_month": "2026-10"}
+    llm.turns = delegate("ask_analyst", "Wykres i kwota", [
+        tool_turn("spending_by_category", args, call_id="a1"),
+        tool_turn("run_python", {"code": CAPTION_CODE}, call_id="p1"),
+        text_turn("Jedzenie w październiku: 0.07 zł."),
+    ]) + [text_turn("Wydano 0.07 zł na jedzenie.")]  # fmt: skip
+    events = send(auth_client, "Wykres i ile wydałem na jedzenie")[1]
+    spent = json.dumps(result_of(events, "a1")["result"])
+    assert "0.07" in spent and result_of(events, "a1")["status"] == "ok"
+    assert result_of(events, "p1")["status"] == "ok"
+    assert "chart" in result_of(events, "p1")["result"]
+    assert "0.07" in _tool_message_text(llm.requests[-1])  # the report keeps the tool's figure
+
+
+def test_run_python_rejects_code_over_4000_chars(auth_client, llm, docker) -> None:
+    llm.turns = via("ask_analyst", [tool_turn("run_python", {"code": "x" * 4001}, call_id="p1")],
+                    text_turn("ok"))  # fmt: skip
+    events = send(auth_client, "Wykres")[1]
+    assert result_of(events, "p1")["status"] == "error"
+    assert not docker.runs()
+
+
+def test_timeout_is_a_failed_call_with_the_reason_and_the_container_is_killed(
+    auth_client, llm, docker, db
+) -> None:
+    docker.outputs = ["timeout"]
+    llm.turns = via("ask_analyst", _chart_turns("while True: pass")[:-1], text_turn("ok"))
+    events = send(auth_client, "Wykres")[1]
+    res = result_of(events, "p1")
+    assert res["status"] == "error" and "Przekroczono limit czasu" in json.dumps(
+        res["result"], ensure_ascii=False
+    )
+    assert docker.kills and docker.kills[0][-1].startswith("stocky-run-")
+    assert docker.kills[0][-1] in " ".join(docker.runs()[0])
+    assert docker.popen_killed  # the local `docker run` process is killed too
+    assert _chart_rows(db) == []
+    assert one(events, "done")["status"] == "complete"
+
+
+def test_stdout_over_the_cap_is_a_failed_call_and_the_container_is_killed(
+    auth_client, llm, docker, db
+) -> None:
+    docker.outputs = ["big"]
+    llm.turns = via("ask_analyst", _chart_turns("print('x' * 10**7)")[:-1], text_turn("ok"))
+    res = result_of(send(auth_client, "Wykres")[1], "p1")
+    assert res["status"] == "error"
+    assert "Wynik programu jest za duży" in json.dumps(res["result"], ensure_ascii=False)
+    assert docker.kills and docker.kills[0][-1].startswith("stocky-run-")
+    assert _chart_rows(db) == []
+
+
+def test_oom_kill_is_a_failed_call_with_the_memory_reason(auth_client, llm, docker) -> None:
+    docker.outputs = ["oom"]
+    llm.turns = via("ask_analyst", _chart_turns("x = 1")[:-1], text_turn("ok"))
+    res = result_of(send(auth_client, "Wykres")[1], "p1")
+    assert res["status"] == "error"
+    assert "Przekroczono limit pamięci" in json.dumps(res["result"], ensure_ascii=False)
+
+
+# --- add-analyst-sandbox: real container (needs Docker and `make sandbox-image`) ---
+
+
+def _real_sandbox_ready() -> bool:
+    try:
+        import subprocess
+
+        from coffer.advisor import sandbox
+
+        tag = sandbox.image_tag()
+        done = subprocess.run(
+            ["docker", "image", "inspect", f"stockatoo-sandbox:{tag}"],
+            capture_output=True,
+            timeout=5,
+        )
+        return done.returncode == 0
+    except Exception:
+        return False
+
+
+needs_docker = pytest.mark.skipif(
+    not _real_sandbox_ready(), reason="needs Docker and the image (make sandbox-image)"
+)
+
+
+@pytest.fixture
+def real_sandbox():
+    _reset_sandbox_cache()
+    yield
+    _reset_sandbox_cache()
+
+
+def _run_real(client, llm, code: str) -> dict:
+    llm.turns = via("ask_analyst", [tool_turn("run_python", {"code": code}, call_id="p1")],
+                    text_turn("ok"))  # fmt: skip
+    return result_of(send(client, "Wykres")[1], "p1")
+
+
+@pytest.mark.docker
+@needs_docker
+def test_real_program_cannot_reach_the_network(auth_client, llm, real_sandbox) -> None:
+    code = (
+        "import socket\n"
+        "try:\n"
+        "    socket.create_connection(('1.1.1.1', 53), timeout=3)\n"
+        "    print('CONNECTED')\n"
+        "except OSError as e:\n"
+        "    print('BLOCKED')\n"
+    )
+    res = _run_real(auth_client, llm, code)
+    assert "BLOCKED" in res["result"]["text"] and "CONNECTED" not in res["result"]["text"]
+
+
+@pytest.mark.docker
+@needs_docker
+def test_real_endless_loop_is_stopped_after_about_20_seconds(
+    auth_client, llm, real_sandbox
+) -> None:
+    started = time.monotonic()
+    res = _run_real(auth_client, llm, "while True:\n    pass")
+    assert time.monotonic() - started < 40
+    assert res["status"] == "error"
+    assert "Przekroczono limit czasu" in json.dumps(res["result"], ensure_ascii=False)
+
+
+@pytest.mark.docker
+@needs_docker
+def test_real_memory_hog_is_stopped(auth_client, llm, real_sandbox) -> None:
+    res = _run_real(
+        auth_client, llm, "b = bytearray(b'x' * 900_000_000)\nc = bytes(b)\nprint(len(c))"
+    )
+    assert res["status"] == "error"
+    assert "Przekroczono limit pamięci" in json.dumps(res["result"], ensure_ascii=False)
+
+
+@pytest.mark.docker
+@needs_docker
+def test_real_program_sees_only_this_users_transactions(
+    auth_client, llm, real_sandbox, db, user, make_user, category_id
+) -> None:
+    other = make_user(email="inny@example.com")
+    food = category_id("Jedzenie")
+    add_tx(db, user, dt.date(2026, 10, 7), "-12.34", food)
+    add_tx(db, other, dt.date(2026, 10, 8), "-99.99", food)
+    code = "import stocky\nprint(stocky.data.transactions().to_string())"
+    res = _run_real(auth_client, llm, code)
+    assert res["status"] == "ok"
+    assert "12.34" in res["result"]["text"] and "99.99" not in res["result"]["text"]

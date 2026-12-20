@@ -17,6 +17,7 @@ import httpx
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
+from coffer.advisor import sandbox
 from coffer.analytics.calc import evaluate
 from coffer.analytics.planning import savings_plan
 from coffer.analytics.spending import category_breakdown
@@ -31,6 +32,9 @@ from coffer.transactions import service as transactions
 MAX_RESULT_CHARS = 8000
 CURRENCY = "PLN"
 MAX_RANGE_MONTHS = 36
+PNG_KEY = "_png"  # a tool puts chart bytes under this key; `call` moves them to ToolOutcome.png
+SANDBOX_TX_MONTHS = 36
+SANDBOX_SUMMARY_MONTHS = 24
 
 
 @dataclass(frozen=True)
@@ -75,6 +79,7 @@ class ToolOutcome:
     result: dict[str, Any]
     duration_ms: int
     full: dict[str, Any] | None = None  # the uncut ok result: the privacy taint reads this one
+    png: bytes | None = None  # a chart: stored beside the call, never shown to the model
 
 
 class _NoParams(BaseModel):
@@ -468,6 +473,7 @@ def call(
     started = time.monotonic()
     tool = registry.get(name)
     full: dict[str, Any] | None = None
+    png: bytes | None = None
     try:
         if tool is None:
             raise ToolError(f"Nieznane narzędzie: {name}")
@@ -476,17 +482,95 @@ def call(
         except ValidationError as exc:
             reasons = "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())
             raise ToolError(f"Nieprawidłowe argumenty: {reasons}") from exc
-        safe = json.loads(json.dumps(tool.run(ctx, params), default=str, ensure_ascii=False))
+        raw = tool.run(ctx, params)
+        png = raw.pop(PNG_KEY, None)
+        safe = json.loads(json.dumps(raw, default=str, ensure_ascii=False))
         status, result, full = "ok", _cut(safe), safe  # Decimal and dates became strings
+        if tool.source == "sandbox" and safe.get("error"):
+            status = "error"  # a failed program is shown as failed but keeps its text
     except ToolError as exc:
         status, result = "error", {"error": str(exc)}
     except Exception as exc:
         status, result = "error", {"error": f"Narzędzie nie zadziałało ({type(exc).__name__})"}
     ms = int((time.monotonic() - started) * 1000)
-    return ToolOutcome(status, result, ms, full)
+    return ToolOutcome(status, result, ms, full, png)
+
+
+class _CodeParams(BaseModel):
+    code: str = Field(min_length=1, max_length=4000, description="Program w Pythonie")
+
+
+def sandbox_data(ctx: ToolContext) -> dict[str, Any]:
+    """The current user's data for one run: no ids, e-mail or name, and no network calls."""
+    today = ctx.today
+    start = (today.replace(day=1) - dt.timedelta(days=1)).replace(day=1)
+    for _ in range(SANDBOX_TX_MONTHS - 2):
+        start = (start - dt.timedelta(days=1)).replace(day=1)
+    with ctx.session_factory() as db:
+        txs = transactions.export_rows(db, ctx.user_id, start, today + dt.timedelta(days=1))
+        months = budget.month_summaries(
+            db, ctx.user_id, today.strftime("%Y-%m"), SANDBOX_SUMMARY_MONTHS
+        )
+        held = portfolio.summary(db, ctx.user_id, cached_only=True)
+    return {
+        "transactions": [
+            [t.date, t.amount, t.category_name, t.in_budget, t.description] for t in txs
+        ],
+        "monthly": [
+            [m.month, m.income, m.expenses, m.balance, m.surplus] for m in reversed(months)
+        ],
+        "holdings": [
+            [p.name, p.symbol, p.asset_class, p.quantity, p.value or 0, p.cost or 0]
+            for p in held.summary.positions
+        ],
+        "fx": [[c, r] for c, r in sorted(held.rates.items())],
+    }
+
+
+def _run_python(ctx: ToolContext, p: _CodeParams) -> dict[str, Any]:
+    data = json.loads(json.dumps(sandbox_data(ctx), default=str))
+    r = sandbox.run_program(p.code, data)  # looked up on the module: tests replace it
+    result: dict[str, Any] = {"text": r.text, "error": r.error, "chart": r.png is not None}
+    if r.png is not None and not r.error:
+        result[PNG_KEY] = r.png
+    return result
 
 
 REGISTRY = builtin_tools()
+
+# Only the analyst gets these (`Specialist.sandbox_tools`) and only while Docker and the image
+# are there (`sandbox.status`); never part of REGISTRY.
+SANDBOX_TOOLS = {
+    "run_python": Tool(
+        "run_python",
+        "Wykres z kodu",
+        "Rysuje wykres programem w Pythonie (pandas), uruchamianym w izolowanej piaskownicy bez "
+        "internetu. Zwraca wykres i tekst z print(). Zawsze zaczynaj od `from stocky import "
+        "data, chart`. Dane (ostatnie 36 miesięcy) to funkcje zwracające DataFrame: "
+        "data.transactions() [kolumny: date (datetime), amount (ujemna = wydatek), category, "
+        "in_budget, description, month ('2026-10')], data.monthly() [month, income, expenses, "
+        "balance, surplus], data.holdings() [name, symbol, asset_class, quantity, value, cost], "
+        "data.fx() [currency, rate]. Wykresy: chart.line(df, x, y), chart.bar(df, x, y), "
+        "chart.stacked(df, x, [y1, y2]), chart.scatter(df, x, y), chart.pie(df, labels, values); "
+        "y może być listą kolumn; opcjonalnie title=. Nie ma innych nazw kolumn ani zmiennych: "
+        "agreguj sam przez groupby/resample, a 'dziś' to df.date.max(). Wydatki: "
+        "df[df.amount < 0], suma przez .abs(). Przykład 1 (tygodniowo): "
+        "from stocky import data, chart\n"
+        "df = data.transactions()\n"
+        "df = df[(df.category == 'Jedzenie') & (df.amount < 0)]\n"
+        "w = df.set_index('date').resample('W')['amount'].sum().abs().reset_index()\n"
+        "chart.line(w, 'date', 'amount', title='Jedzenie tygodniowo'). "
+        "Przykład 2 (kategorie): from stocky import data, chart\n"
+        "df = data.transactions()\n"
+        "df = df[df.month == df.month.max()]\n"
+        "df = df[df.amount < 0].groupby('category')['amount'].sum().abs().reset_index()\n"
+        "chart.pie(df, 'category', 'amount', title='Wydatki wg kategorii'). "
+        "Kod do 4000 znaków.",
+        _CodeParams,
+        _run_python,
+        source="sandbox",
+    )
+}
 
 # Only the legal specialist gets these (`Specialist.knowledge_tools`); never part of REGISTRY.
 KNOWLEDGE_TOOLS = {

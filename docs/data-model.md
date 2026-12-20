@@ -31,7 +31,9 @@ Database: PostgreSQL 16 in Docker (`compose.yaml`). Only Alembic migrations crea
 
 | `0017_knowledge` | extension `vector`; `knowledge_documents`, `knowledge_passages` (module `knowledge`; `downgrade` drops both tables and the extension) |
 
-New revisions take the next free number from `0018`; `down_revision` is always the current head (`alembic heads`).
+| `0018_advisor_charts` | `advisor_charts` (module `advisor`; `downgrade` drops it) |
+
+New revisions take the next free number from `0019`; `down_revision` is always the current head (`alembic heads`).
 
 ### 1.2 Table notes
 
@@ -49,6 +51,8 @@ What the ER diagram doesn't show:
 - **`opening_balances`** (`cash`): the amount may be negative; the balance is valid at the start of `as_of`, and transactions dated on or after it add to it.
 
 **Advisor tables** (`advisor`). Each has `user_id` with `ON DELETE CASCADE` and cascades down the chain `chat → message → llm call → tool call`. `advisor_messages` has `UNIQUE (chat_id, seq)` and CHECKs on `role` (`user`, `assistant`) and `status` (`complete`, `streaming`, `stopped`, `failed`). `advisor_llm_calls` keeps the raw `request` and `response` as JSONB plus token counts and timings, so the chat is the only place that stores them (they hold the user's financial data, so deleting the chat or account deletes them). `advisor_tool_calls.text_offset` is the length of the answer text when the call started, so the UI shows the row in place. `specialist` (`analyst`, `explorer`) is set on calls made by a specialist; `parent_call_id` is the call id of the delegation (an `ask_*` tool call) they belong to. Both are NULL for the coordinator's own calls and for rows from before `0016`. Titles are at most 80 characters.
+
+**`advisor_charts`** holds the PNG (`bytea`, at most 1 MB) drawn by the analyst's `run_python`. `user_id` is `ON DELETE CASCADE` from `users`, and `tool_call_id` is `ON DELETE CASCADE` from `advisor_tool_calls` and unique (one chart per call), so deleting a chat or the account removes the images. Index `ix_advisor_charts_user_id`. The program is not stored again: it is the tool call's `code` argument. Served by `GET /api/advisor/charts/{id}`, which filters by `user_id`.
 
 ### 1.3 Known issues (most serious first)
 

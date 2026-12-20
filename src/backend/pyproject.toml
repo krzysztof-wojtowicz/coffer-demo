@@ -35,6 +35,7 @@ pythonpath = ["."]
 markers = [
   "ollama: needs a running Ollama server (skipped when unreachable)",
   "internet: needs the internet (skipped when offline)",
+  "docker: needs Docker and the sandbox image (skipped when unavailable)",
 ]
 
 [tool.ruff]

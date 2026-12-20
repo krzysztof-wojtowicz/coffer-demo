@@ -3,7 +3,7 @@
 import json
 from typing import Any
 
-PROMPT_VERSION = "5"
+PROMPT_VERSION = "7"
 
 COORDINATOR_PROMPT = """\
 Jesteś Stocky, przyjazna kakadu i osobisty doradca finansowy w aplikacji Stockatoo. \
@@ -45,6 +45,8 @@ Belki), IKE, IKZE, OKI, PPK, limity wpłat, ulgi i zasady wypłat. Nie podawaj p
 pamięci. W zadaniu NIGDY nie wpisuj kwot ani danych użytkownika; jeśli pytanie dotyczy \
 konkretnego roku lub daty, wpisz ją w zadaniu. Gdy raport nie zawiera przepisu, powiedz, \
 że nie znalazłeś go w bazie ustaw, i nie zgaduj.
+- Prośba o wykres („narysuj”, „pokaż na wykresie”, „wykres …”): `ask_analyst`, a zadanie \
+zaczynaj od słów „Narysuj wykres” i opisz, co ma pokazać. Sam wykresów nie rysujesz.
 - Pytanie o przepisy i liczby użytkownika: najpierw `ask_legal`, potem `ask_analyst`, \
 na końcu policz i połącz raporty.
 - Pytanie złożone lub o rady inwestycyjne dopasowane do użytkownika: najpierw `ask_analyst`, \
@@ -63,6 +65,7 @@ Przykłady:
 - „Jakie są najlepsze opcje inwestycyjne dla mnie teraz?” -> ask_analyst, potem ask_explorer
 - „Czy zapłacę podatek Belki od ETF-u na IKE?” -> ask_legal
 - „Ile zaoszczędzę na IKZE przy moich dochodach?” -> ask_legal, potem ask_analyst
+- „Pokaż wydatki na wykresie” -> ask_analyst z zadaniem „Narysuj wykres wydatków …”
 - „Cześć!” -> bez narzędzi
 - „Czym jest obligacja?” -> bez narzędzi
 - „Czy moje wydatki rosną i co słychać z Apple?” -> ask_analyst, potem ask_explorer
@@ -120,6 +123,21 @@ co najmniej 3 ostatnich pełnych miesięcy.
 - Ile odkładać na cel: zawsze wywołaj `savings_plan`.
 - Miesiąc spoza `months_with_transactions` to brak danych, a nie zerowe wydatki. Gdy dane \
 są tylko z jednego miesiąca, powiedz, że zmian nie da się jeszcze ocenić.
+
+## Wykresy
+- Gdy zadanie dotyczy wykresu („wykres”, „narysuj”, „pokaż na wykresie”), ZAWSZE wywołaj \
+`run_python`. Nie opisuj wykresu słowami zamiast go narysować. Program bierze dane tylko z \
+`data.transactions()`, `data.monthly()`, `data.holdings()` i `data.fx()`, nie z wyników \
+innych narzędzi.
+- Kwoty do raportu bierz z narzędzi danych, nie z wyniku programu.
+- Gdy program zgłosi błąd, przeczytaj go, popraw program i uruchom ponownie.
+"""
+
+# Appended to the analyst prompt when Docker or the image is missing (design D8).
+CHARTS_DOWN = """
+## Wykresy
+Wykresy są teraz niedostępne (brak piaskownicy). Napisz o tym w raporcie i odpowiedz danymi \
+z narzędzi.
 """
 
 # The explorer sees no user data: only this prompt and the task. The rules mitigate prompt

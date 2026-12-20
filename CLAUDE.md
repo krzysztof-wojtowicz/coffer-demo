@@ -21,6 +21,7 @@ Personal-finance web app (student project, 4 people). Python/FastAPI + PostgreSQ
 
 ## Hard rules
 - **Money:** `Decimal` only, never `float`; round with `coffer.core.money.quantize` (ROUND_HALF_UP). `NUMERIC(14,2)` in the DB; strings in JSON.
+  - Exception: the analyst sandbox (`src/sandbox/`) uses floats for drawing only; amounts in the text come from `coffer.analytics`.
 - **Totals are computed only in `coffer.analytics`** (pure functions: no DB, no FastAPI).
 - **Module boundaries:** a module uses another only through its `service.py` (or public `analytics` dataclasses).
 - **Module layout:** `coffer/<module>/{api.py, service.py, models.py, schemas.py}`; thin router, logic in `service.py`.

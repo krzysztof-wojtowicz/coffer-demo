@@ -11,7 +11,7 @@ Stockatoo is a personal-finance app, built at Warsaw University of Technology fo
 | Tool | Version | Why | macOS (Homebrew) |
 |---|---|---|---|
 | Git | any | clone the repo | `brew install git` |
-| Docker Desktop | current | Postgres 16 in a container | `brew install --cask docker` |
+| Docker Desktop | current | Postgres 16 in a container; also runs the chart sandbox | `brew install --cask docker` |
 | uv | current | installs Python 3.12 and backend dependencies | `brew install uv` |
 | Node.js + npm | >= 20 | frontend (React, Vite) | `brew install node` |
 
@@ -23,7 +23,7 @@ On Linux use your package manager; on Windows use WSL2 with Docker integration a
 |---|---|---|
 | 1 | `git clone <repo-url> coffer && cd coffer` | get the code |
 | 2 | `cp .env.example .env` | optional config; defaults work without it |
-| 3 | `make setup` | backend (`uv sync`) and frontend (`npm install`) dependencies |
+| 3 | `make setup` | backend (`uv sync`) and frontend (`npm install`) dependencies, and the sandbox image (a warning if Docker is down; charts stay off) |
 | 4 | `make db-up` | start Postgres (with pgvector) in Docker and wait until ready |
 | 5 | `make migrate` | create the schema and system categories (Alembic) |
 | 6 | `make seed` | demo account and 3 months of transactions (re-runnable) |
@@ -58,6 +58,9 @@ Optional: the app and tests run without it, but the "Doradca" chat needs it.
 2. `ollama pull qwen3:8b` (the default; `qwen3.5:9b` also works; any installed model that supports tool calling shows up in the model picker).
 3. Run `make migrate` so migrations `0013` and `0016` create the advisor tables and the specialist columns.
 4. Open "Doradca" in the app. If Ollama is down, the page shows "Stocky jest offline" and saved chats stay readable.
+
+### Charts (Docker sandbox)
+Optional: the analyst draws charts by running Python in a Docker container (see [architecture.md](architecture.md) §4). It needs Docker running and the image `stockatoo-sandbox:<tag>`. `make setup` builds it (first build about 2 min, 402 MB); rebuild with `make sandbox-image`, for example after Docker was down during setup or `src/sandbox` changed. Without Docker or the image the app works and Stocky says charts are unavailable; the "Co potrafi Stocky?" panel shows "Uruchom Dockera" or "Zbuduj obraz: `make sandbox-image`". Run `make migrate` for `0018`.
 
 ### Legal knowledge base (`make knowledge`)
 Needed only by the "Doradca prawny" specialist; without it Stocky answers everything else as before.
@@ -145,9 +148,10 @@ coffer/
 | `make check-web` | tsc, vitest and the frontend build |
 | `make openapi` | dump OpenAPI and regenerate TypeScript types |
 | `make prices` | fetch quotes into `market_quotes` once |
+| `make sandbox-image` | build the chart sandbox image (needs Docker) |
 | `make mcp-market` | run the `stockatoo-market` MCP server over stdio |
 
-Backend tests live in `src/backend/tests/<module>`, frontend tests next to the code (`*.test.ts(x)`). Tests use a separate database (`coffer_test` by default); set `COFFER_TEST_DB=coffer_test_<module>` so parallel runs don't wipe each other's data. `yfinance` is mocked in tests, so tests never hit the network (except the `internet` smoke tests).
+Backend tests live in `src/backend/tests/<module>`, frontend tests next to the code (`*.test.ts(x)`). Tests use a separate database (`coffer_test` by default); set `COFFER_TEST_DB=coffer_test_<module>` so parallel runs don't wipe each other's data. `yfinance` is mocked in tests, so tests never hit the network (except the `internet` smoke tests). Tests marked `docker` run the real sandbox container and are skipped when Docker or the image is unavailable; the other sandbox tests fake it.
 
 ## 7. Checks before pushing
 There is no CI: checks run locally. Before pushing, run:

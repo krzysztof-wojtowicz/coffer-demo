@@ -48,6 +48,8 @@ class ModelOut(BaseModel):
 class ToolInfoOut(BaseModel):
     name: str
     label: str
+    status: Literal["available", "unavailable"] | None = None  # set when the tool can be down
+    reason: str | None = None
 
 
 class McpServerOut(BaseModel):
@@ -103,6 +105,7 @@ class ToolCallOut(BaseModel):
     text_offset: int
     specialist: str | None  # who made the call; None for Stocky
     parent_call_id: str | None  # the delegation it belongs to
+    chart_id: int | None = None  # the chart the call drew (GET /api/advisor/charts/{id})
     created_at: dt.datetime
 
 

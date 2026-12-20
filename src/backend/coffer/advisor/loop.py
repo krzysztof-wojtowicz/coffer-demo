@@ -50,6 +50,7 @@ class ToolFinished:
     result: dict[str, Any]
     specialist: str | None = None
     parent_call_id: str | None = None
+    png: bytes | None = None  # a chart the call drew; saved with the call, not sent to the model
 
 
 @dataclass(frozen=True)
@@ -234,6 +235,7 @@ def _run_tool(
         outcome.status,
         outcome.duration_ms,
         outcome.result,
+        png=outcome.png,
     )
     messages.append(
         {
