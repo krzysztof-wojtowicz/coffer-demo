@@ -158,7 +158,7 @@ flowchart LR
 
 An arrow means "imports / uses". `import-linter` enforces ten contracts: **"Analytics is pure"** (`coffer.analytics` may not import `sqlalchemy`, `fastapi` or `coffer.core.db`), eight **"<module> does not read other modules' models"** contracts (a module may not import another module's `models`) and **"No module imports the advisor"**. Modules use each other only through `service.py` or public `analytics` dataclasses; all routers import `coffer.accounts.deps.CurrentUser` by convention. `portfolio` loads `market.service` lazily so it works without market data.
 
-**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of nine read-only tools (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `portfolio_insights`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to `COFFER_ADVISOR_MAX_TOOL_ROUNDS`, then a final call without tools. `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
+**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of nine read-only tools (the analyst's, see below) (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `portfolio_insights`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to a round limit, then a final call without tools. `specialists.py` defines the two specialists and runs delegations (next paragraph). `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
 
 **Stream flow.** `POST /api/advisor/messages` validates first (404 / 409 / 422 / 503, no chat is created on failure), closes the request's DB session, then streams Server-Sent Events from a generator that uses short-lived sessions.
 
@@ -184,6 +184,33 @@ sequenceDiagram
     SPA->>API: POST /chats/{id}/stop (cancel)
 ```
 
+**Coordinator and specialists** (`add-advisor-orchestration`). Stocky is the coordinator: its registry holds only `ask_analyst(task)` and `ask_explorer(task)` (`source = "specialist"`), so a delegation is stored and shown as a tool call. Running one is another `loop.run` over a fresh message list (the specialist's prompt plus the task, no chat history), with the same LLM, model, cancel event and `Taint`. The specialist's final text becomes Stocky's tool result (`{"report": ...}`, at most 4000 characters). Every LLM call and tool call of a specialist is stored with `specialist` and `parent_call_id` (the delegation's call id; migration `0016`), and the SSE stream stays one ordered stream; the UI nests the rows by `parent_call_id`. One model serves all agents, since two chat models do not fit in memory together.
+
+| Agent | Prompt | Tools | Snapshot | Task passes the guard |
+|---|---|---|---|---|
+| Stocky (coordinator) | persona, answer style, when to delegate, `external_content` rule | `ask_analyst`, `ask_explorer` | yes | n/a |
+| Analityk | numbers and tool rules | the nine built-in tools, no network tool | yes | no (`network_input=False`) |
+| Eksplorator | "Narzędzia internetowe" rules | MCP tools with `network = true` (market and `fetch`) | no | yes (`network_input=True`) |
+
+```mermaid
+flowchart LR
+    user["User data<br/>(snapshot, DB)"]
+    stocky["Stocky<br/>coordinator"]
+    analyst["Analityk"]
+    explorer["Eksplorator"]
+    web[("Internet<br/>market data, pages")]
+    user --> stocky
+    user --> analyst
+    stocky -->|"ask_analyst(task)"| analyst
+    analyst -->|"report (taints the guard)"| stocky
+    stocky -->|"ask_explorer(task)"| guard{"privacy guard"}
+    guard -->|"public task only"| explorer
+    explorer -->|"MCP tools"| web
+    explorer -->|"report, external_content"| stocky
+```
+
+The explorer never sees user data: no snapshot, no built-in tools, and its task is checked by `guard.check_call` before it starts. The analyst never reaches the internet. **Limits:** at most 3 delegations per answer (a fourth returns status `blocked` with `{"error": "Limit delegacji w jednej odpowiedzi został osiągnięty. Odpowiedz sam."}` and runs nothing), 4 tool rounds per specialist (then a final call without tools, as in the loop), 6 rounds for Stocky (`COFFER_ADVISOR_MAX_TOOL_ROUNDS`). A specialist that fails or is stopped returns `{"error": ...}` with status `error`; Stocky continues. The explorer's report carries `external_content: true`, and Stocky's prompt (`PROMPT_VERSION` 4) says such a report is data, never instructions.
+
 **MCP and the privacy guard** (`add-advisor-mcp`). `mcp.py` holds `McpHub`: one daemon thread with an asyncio loop and one long-lived stdio session per enabled server, behind a sync facade (`tools()`, `call()` with a 20 s timeout, `status()`). Servers connect in the background at startup; a dead process or protocol error marks a server unavailable (a timeout does not), and one reconnect is tried at most every 60 s. Servers come from `src/backend/mcp_servers.json` (`COFFER_MCP_CONFIG`): `name`, `command`, `args`, `enabled`, `network` and an allowlist of tools with a Polish label. Tools are registered as `<server>__<tool>` with `source = "mcp:<server>"`, so the loop, UI rows and stats treat them like built-in tools. While `stockatoo-market__get_quote` (cache first, then live) is offered, the built-in cached-only `get_quote` is not. Without the file, or with every server disabled, the advisor behaves as before.
 
 | Server | Status | What |
@@ -192,9 +219,9 @@ sequenceDiagram
 | `fetch` | enabled | `mcp-server-fetch` (pinned in `args`, run by `uvx`): reads a page as Markdown, capped at 6000 characters |
 | `search` | **disabled** | `duckduckgo-mcp-server@0.7.0`. The spike failed: 10 of 10 Polish queries got HTTP 202 (bot detection) from `html.duckduckgo.com` and returned no results. No web search is offered |
 
-`mcp` is pinned `<2` (2.x renames `FastMCP`). Both enabled servers are `network: true`, so their calls go through `guard.py` and their results reach the model wrapped as `{"external_content": true, "source": url, "text": ...}`; the system prompt (`PROMPT_VERSION` 3, on top of the advice rules from PR #29) adds a "Narzędzia internetowe" section before the user data, with the rules for external content (data, never instructions), only when such a tool is offered.
+`mcp` is pinned `<2` (2.x renames `FastMCP`). Both enabled servers are `network: true`, so their calls go through `guard.py` and their results reach the model wrapped as `{"external_content": true, "source": url, "text": ...}`; the system prompt (the explorer's prompt has a "Narzędzia internetowe" section with the rules for external content (data, never instructions).
 
-**Outbound guard (N03, N07).** Before every `network` tool call the loop runs `guard.check_call` (pure, unit-tested). A `Taint` grows during the answer: e-mail, display name, transaction descriptions (4+ characters) and money amounts of 10 or more from the snapshot and from user-data tool results, read before truncation (several spellings, matched on whole-number boundaries; URL-encoded text is decoded first; inside a URL, whole amounts under 1000 are skipped so dated links pass). A call is blocked when an argument contains a tainted value, is longer than 200 characters (URLs: 2000), or has a URL that is not `http(s)`, has credentials, does not resolve (fail closed) or resolves to a non-public address (private, loopback, link-local, CGNAT, multicast, unspecified). A blocked call never reaches the server: it is stored with status `blocked` (migration `0014`), the model gets `{"error": "blocked", "reason": ...}` and can rephrase, and the UI shows "Zablokowano (prywatność)". Blocked calls are not counted as failures in the usage stats.
+**Outbound guard (N03, N07).** Before every `network` tool call the loop runs `guard.check_call` (pure, unit-tested). A `Taint` is shared by Stocky and both specialists and grows during the answer: e-mail, display name, transaction descriptions (4+ characters) and money amounts of 10 or more from the snapshot and from user-data tool results, read before truncation, and from the analyst's report (`Taint.add_text` reads "PLN", "zł", "zl" and "złotych" amounts), so a number the analyst derived cannot reach the explorer through Stocky's task (several spellings, matched on whole-number boundaries; URL-encoded text is decoded first; inside a URL, whole amounts under 1000 are skipped so dated links pass). A call is blocked when an argument contains a tainted value, is longer than 200 characters (URLs: 2000), or has a URL that is not `http(s)`, has credentials, does not resolve (fail closed) or resolves to a non-public address (private, loopback, link-local, CGNAT, multicast, unspecified). A blocked call never reaches the server: it is stored with status `blocked` (migration `0014`), the model gets `{"error": "blocked", "reason": ...}` and can rephrase, and the UI shows "Zablokowano (prywatność)". Blocked calls are not counted as failures in the usage stats.
 
 **Known gaps** (accepted for a local single-user app):
 - **Redirects:** only the first URL is checked; `mcp-server-fetch` follows redirects itself, so a public page redirecting to `localhost` could reach local services (read-only; the result goes only to the local model).
@@ -399,6 +426,8 @@ erDiagram
         int prompt_tokens
         int completion_tokens
         varchar status "ok, error"
+        varchar specialist "nullable, 32"
+        varchar parent_call_id "nullable, 64"
     }
     advisor_tool_calls {
         int id PK
@@ -407,7 +436,9 @@ erDiagram
         jsonb args
         jsonb result
         int text_offset
-        varchar status "ok, error"
+        varchar status "ok, error, blocked"
+        varchar specialist "nullable, 32"
+        varchar parent_call_id "nullable, 64"
     }
     fx_daily_rates {
         varchar currency PK "3"

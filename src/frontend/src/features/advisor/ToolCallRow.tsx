@@ -22,8 +22,11 @@ function ShieldIcon() {
   )
 }
 
-export function ToolCallRow({ call }: { call: ToolCall }) {
-  const [open, setOpen] = useState(false)
+export function ToolCallRow({ call, nested = [] }: { call: ToolCall; nested?: ToolCall[] }) {
+  const delegation = call.source === 'specialist'
+  // A delegation starts expanded so the specialist's own calls are visible while it works.
+  const [open, setOpen] = useState(delegation)
+  const specialist = delegation ? pl.advisor.specialists[call.name.replace(/^ask_/, '') as 'analyst' | 'explorer'] : undefined
   const blocked = call.status === 'blocked'
   const server = call.source.startsWith('mcp:') ? call.source.slice(4) : null
   const reason = blocked ? (call.result as { reason?: string } | undefined)?.reason : undefined
@@ -35,7 +38,7 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
         ? pl.advisor.toolOk
         : pl.advisor.toolError
   return (
-    <div data-testid="tool-call" data-status={call.status} className="rounded bg-surface-2 text-sm">
+    <div data-testid={delegation ? 'delegation' : 'tool-call'} data-status={call.status} className="rounded bg-surface-2 text-sm">
       <button
         type="button"
         aria-expanded={open}
@@ -53,10 +56,11 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
             {call.status === 'ok' ? '✓' : blocked ? <ShieldIcon /> : '✗'}
           </span>
         )}
-        <span className="font-medium text-text">{call.label}</span>
+        <span className="font-medium text-text">{delegation ? (specialist ?? call.label) : call.label}</span>
+        {delegation && call.status === 'running' && <span className="text-xs text-muted">{call.label}</span>}
         {server && <Badge>{pl.advisor.mcpBadge.replace('{server}', server)}</Badge>}
         {blocked && <Badge tone="warning">{pl.advisor.toolBlocked}</Badge>}
-        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted">{shortArgs(call.args)}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted">{delegation && typeof call.args.task === 'string' ? call.args.task : shortArgs(call.args)}</span>
         {call.duration_ms != null && (
           <span className="shrink-0 font-mono text-xs text-muted">
             {pl.advisor.ms.replace('{n}', String(call.duration_ms))}
@@ -79,6 +83,13 @@ export function ToolCallRow({ call }: { call: ToolCall }) {
                 {pretty(call.result)}
               </pre>
             </>
+          )}
+          {nested.length > 0 && (
+            <div className="space-y-1">
+              {nested.map((n) => (
+                <ToolCallRow key={n.call_id} call={n} />
+              ))}
+            </div>
           )}
         </div>
       )}

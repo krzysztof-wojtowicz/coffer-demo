@@ -7,10 +7,10 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from coffer.accounts import service as accounts
-from coffer.advisor import guard, loop, mcp, runs, sources
+from coffer.advisor import guard, loop, mcp, runs, sources, specialists
 from coffer.advisor.llm import LLM, LLMUnavailable, ModelInfo
 from coffer.advisor.models import Chat, LlmCall, Message, ToolCall
-from coffer.advisor.prompt import PROMPT_VERSION, build_messages, system_prompt
+from coffer.advisor.prompt import COORDINATOR_PROMPT, PROMPT_VERSION, build_messages, with_snapshot
 from coffer.advisor.schemas import (
     AdvancedOut,
     ChatDetailOut,
@@ -22,6 +22,7 @@ from coffer.advisor.schemas import (
     ModelOut,
     SendIn,
     SourceOut,
+    SpecialistInfoOut,
     StatusOut,
     ToolCallOut,
     ToolInfoOut,
@@ -34,6 +35,7 @@ from coffer.core.clock import today
 from coffer.core.config import get_settings
 from coffer.core.db import get_owned
 
+COORDINATOR_TEMPERATURE = 0.2  # steadier tool choice for the small local model
 NOT_FOUND = "Nie znaleziono czatu."
 BUSY = "Stocky wciąż odpowiada. Poczekaj albo zatrzymaj odpowiedź."
 OFFLINE = "Stocky jest offline. Uruchom Ollamę (`ollama serve`) i odśwież stronę."
@@ -74,6 +76,7 @@ def _default_model(models: list[ModelInfo]) -> ModelInfo:
 
 def status(llm: LLM) -> StatusOut:
     hub = mcp.current_hub()
+    servers = hub.status() if hub else []
     tools = {
         "mcp_servers": [
             McpServerOut(
@@ -81,9 +84,28 @@ def status(llm: LLM) -> StatusOut:
                 status=s.status,
                 tools=[ToolInfoOut(name=n, label=label) for n, label in s.tools],
             )
-            for s in (hub.status() if hub else [])
+            for s in servers
         ],
         "builtin_tools": [ToolInfoOut(name=t.name, label=t.label_pl) for t in REGISTRY.values()],
+        "specialists": [
+            SpecialistInfoOut(
+                label=sp.label_pl,
+                tools=[
+                    *(
+                        ToolInfoOut(name=t.name, label=t.label_pl)
+                        for t in REGISTRY.values()
+                        if sp.gets(t)
+                    ),
+                    *(
+                        ToolInfoOut(name=n, label=label)
+                        for srv in servers
+                        for n, label in srv.tools
+                        if sp.mcp_tools
+                    ),
+                ],
+            )
+            for sp in specialists.SPECIALISTS.values()
+        ],
     }
     try:
         models = _models(llm)
@@ -115,7 +137,7 @@ def _chat_out(chat: Chat) -> ChatOut:
 
 
 def _tool_call_out(row: ToolCall) -> ToolCallOut:
-    tool = REGISTRY.get(row.name)
+    tool = REGISTRY.get(row.name) or specialists.TOOLS.get(row.name)
     label = tool.label_pl if tool else mcp.label_for(row.name) or row.name
     return ToolCallOut(
         id=row.id,
@@ -130,8 +152,15 @@ def _tool_call_out(row: ToolCall) -> ToolCallOut:
         status=row.status,
         duration_ms=row.duration_ms,
         text_offset=row.text_offset,
+        specialist=row.specialist,
+        parent_call_id=row.parent_call_id,
         created_at=row.created_at,
     )
+
+
+def _delegated_to(tool_name: str) -> str | None:
+    tool = specialists.TOOLS.get(tool_name)
+    return tool.specialist if tool else None
 
 
 def _tool_calls(db: Session, chat_id: int) -> list[ToolCall]:
@@ -212,11 +241,17 @@ def advanced(db: Session, user_id: int, chat_id: int) -> AdvancedOut | None:
     usage = chat_usage(
         [
             LlmCallUsage(
-                c.model, c.prompt_tokens, c.completion_tokens, c.total_ms, c.load_ms, c.eval_ms
+                c.model,
+                c.prompt_tokens,
+                c.completion_tokens,
+                c.total_ms,
+                c.load_ms,
+                c.eval_ms,
+                c.specialist,
             )
             for c in calls
         ],
-        [ToolCallUsage(t.name, t.source, t.status) for t in tools],
+        [ToolCallUsage(t.name, t.source, t.status, _delegated_to(t.name)) for t in tools],
     )
     return AdvancedOut(
         usage=UsageOut(**asdict(usage)),
@@ -295,7 +330,8 @@ def stream(
     state = {"assistant_id": 0, "chat_id": 0, "status": "stopped", "done": False}
     text, thinking = "", ""
     offsets: dict[str, int] = {}
-    llm_call_id = 0
+    llm_ids: dict[str | None, int] = {}  # latest LLM call per delegation (None: Stocky)
+    llm_seq = 0
     tokens = [0, 0]
     finished: list[tuple[dict[str, Any], dict[str, Any], str, Any]] = []
 
@@ -352,9 +388,9 @@ def stream(
         taint.add_text(snapshot)
         with factory() as db:
             taint.email, taint.display_name = accounts.identity(db, user_id) or (None, None)
-        schemas = [t.schema() for t in registry.values()]
+        schemas = [t.schema() for t in specialists.TOOLS.values()]
         messages = build_messages(
-            system_prompt(snapshot, any(t.network for t in registry.values())),
+            with_snapshot(COORDINATOR_PROMPT, snapshot),
             history,
             body.content,
             schemas,
@@ -363,14 +399,26 @@ def stream(
         events = loop.run(
             ctx,
             llm,
-            registry,
+            specialists.TOOLS,
             messages,
             model=plan.model,
             think=plan.think,
             num_ctx=settings.ollama_num_ctx,
             max_rounds=settings.advisor_max_tool_rounds,
             cancel=handle.cancel,
+            temperature=COORDINATOR_TEMPERATURE,
             taint=taint,
+            delegate=specialists.make_delegate(
+                ctx,
+                llm,
+                registry,
+                snapshot,
+                model=plan.model,
+                think=plan.think,
+                num_ctx=settings.ollama_num_ctx,
+                cancel=handle.cancel,
+                taint=taint,
+            ),
         )
         for event in events:
             match event:
@@ -390,15 +438,25 @@ def stream(
                             "label": event.label,
                             "args": event.args,
                             "source": event.source,
+                            "specialist": event.specialist,
+                            "parent_call_id": event.parent_call_id,
                         },
                     )
                 case loop.LlmCallEnded():
-                    llm_call_id = _save_llm_call(factory, user_id, state, plan.model, event)
+                    llm_seq += 1  # the specialists' own rounds restart at 1: number them here
+                    llm_ids[event.parent_call_id] = _save_llm_call(
+                        factory, user_id, state, plan.model, llm_seq, event
+                    )
                     tokens[0] += event.stats.prompt_tokens
                     tokens[1] += event.stats.completion_tokens
                 case loop.ToolFinished():
                     _save_tool_call(
-                        factory, user_id, state, llm_call_id, offsets[event.call_id], event
+                        factory,
+                        user_id,
+                        state,
+                        llm_ids.get(event.parent_call_id, 0),
+                        offsets[event.call_id],
+                        event,
                     )
                     finished.append((event.args, event.result, event.status, ctx.today))
                     yield (
@@ -408,6 +466,8 @@ def stream(
                             "status": event.status,
                             "duration_ms": event.duration_ms,
                             "result": event.result,
+                            "specialist": event.specialist,
+                            "parent_call_id": event.parent_call_id,
                         },
                     )
                 case loop.Finished():
@@ -445,6 +505,7 @@ def _save_llm_call(
     user_id: int,
     state: dict[str, Any],
     model: str,
+    seq: int,
     e: loop.LlmCallEnded,
 ) -> int:
     with factory() as db:
@@ -452,7 +513,7 @@ def _save_llm_call(
             user_id=user_id,
             chat_id=state["chat_id"],
             message_id=state["assistant_id"],
-            seq=e.seq,
+            seq=seq,
             model=model,
             prompt_version=PROMPT_VERSION,
             request=clean(e.request),
@@ -463,6 +524,8 @@ def _save_llm_call(
             load_ms=e.stats.load_ms,
             eval_ms=e.stats.eval_ms,
             status=e.status,
+            specialist=e.specialist,
+            parent_call_id=e.parent_call_id,
         )
         db.add(row)
         db.commit()
@@ -492,6 +555,8 @@ def _save_tool_call(
                 status=e.status,
                 duration_ms=e.duration_ms,
                 text_offset=offset,
+                specialist=e.specialist,
+                parent_call_id=e.parent_call_id,
             )
         )
         db.commit()

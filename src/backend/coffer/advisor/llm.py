@@ -40,6 +40,7 @@ class ChatRequest:
     tools: list[dict[str, Any]]
     think: bool | None  # None = the model has no thinking switch
     num_ctx: int
+    temperature: float | None = None  # None = the server's default
 
     def body(self) -> dict[str, Any]:
         """The JSON sent to the server; also what the advanced view stores."""
@@ -50,6 +51,8 @@ class ChatRequest:
             "options": {"num_ctx": self.num_ctx},
             "keep_alive": KEEP_ALIVE,
         }
+        if self.temperature is not None:
+            body["options"]["temperature"] = self.temperature
         if self.tools:
             body["tools"] = self.tools
         if self.think is not None:

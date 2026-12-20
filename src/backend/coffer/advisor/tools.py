@@ -51,6 +51,7 @@ class Tool:
     source: str = "builtin"
     network: bool = False  # reaches the internet: the privacy guard checks its arguments
     json_schema: dict[str, Any] | None = None  # MCP tools bring their own schema
+    specialist: str | None = None  # a delegation: the loop runs this specialist, not `run`
 
     def schema(self) -> dict[str, Any]:
         return {

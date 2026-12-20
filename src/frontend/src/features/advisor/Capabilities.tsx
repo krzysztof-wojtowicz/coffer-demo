@@ -25,14 +25,27 @@ export function Capabilities({ status }: { status: AdvisorStatus }) {
       {open && (
         <Popover anchor={anchor} panelRef={panel} onClose={() => setOpen(false)}>
           <div role="dialog" aria-label={c.button} className="max-w-sm space-y-3 p-2 text-xs">
-            <section>
-              <h4 className="font-semibold">{c.builtin}</h4>
-              <ul className="mt-1 list-disc pl-4 text-muted">
-                {(status.builtin_tools ?? []).map((t) => (
-                  <li key={t.name}>{t.label}</li>
-                ))}
-              </ul>
-            </section>
+            {(status.specialists ?? []).length > 0 ? (
+              status.specialists.map((s) => (
+                <section key={s.label} data-testid="specialist">
+                  <h4 className="font-semibold">{s.label}</h4>
+                  <ul className="mt-1 list-disc pl-4 text-muted">
+                    {s.tools.map((t) => (
+                      <li key={t.name}>{t.label}</li>
+                    ))}
+                  </ul>
+                </section>
+              ))
+            ) : (
+              <section>
+                <h4 className="font-semibold">{c.builtin}</h4>
+                <ul className="mt-1 list-disc pl-4 text-muted">
+                  {(status.builtin_tools ?? []).map((t) => (
+                    <li key={t.name}>{t.label}</li>
+                  ))}
+                </ul>
+              </section>
+            )}
             {(status.mcp_servers ?? []).map((s) => (
               <section key={s.name} data-testid="mcp-server">
                 <h4 className="flex items-center gap-2 font-semibold">

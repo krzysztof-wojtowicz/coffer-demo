@@ -27,7 +27,9 @@ Database: PostgreSQL 16 in Docker (`compose.yaml`). Only Alembic migrations crea
 
 | `0014`, `0015_insights_cache` | `0014`: `advisor_tool_calls.status` `blocked`. `0015`: `fx_daily_rates`, `fund_data_cache`, `company_country_cache` (module `market`; `downgrade` drops them) |
 
-New revisions take the next free number from `0016`; `down_revision` is always the current head (`alembic heads`).
+| `0016_advisor_specialists` | nullable `specialist` (`varchar(32)`) and `parent_call_id` (`varchar(64)`) on `advisor_llm_calls` and `advisor_tool_calls` (`downgrade` drops them) |
+
+New revisions take the next free number from `0017`; `down_revision` is always the current head (`alembic heads`).
 
 ### 1.2 Table notes
 
@@ -44,7 +46,7 @@ What the ER diagram doesn't show:
   - `company_country_cache.country` is NULL when the source does not know it (cached too). Refreshed after 7 days.
 - **`opening_balances`** (`cash`): the amount may be negative; the balance is valid at the start of `as_of`, and transactions dated on or after it add to it.
 
-**Advisor tables** (`advisor`). Each has `user_id` with `ON DELETE CASCADE` and cascades down the chain `chat → message → llm call → tool call`. `advisor_messages` has `UNIQUE (chat_id, seq)` and CHECKs on `role` (`user`, `assistant`) and `status` (`complete`, `streaming`, `stopped`, `failed`). `advisor_llm_calls` keeps the raw `request` and `response` as JSONB plus token counts and timings, so the chat is the only place that stores them (they hold the user's financial data, so deleting the chat or account deletes them). `advisor_tool_calls.text_offset` is the length of the answer text when the call started, so the UI shows the row in place. Titles are at most 80 characters.
+**Advisor tables** (`advisor`). Each has `user_id` with `ON DELETE CASCADE` and cascades down the chain `chat → message → llm call → tool call`. `advisor_messages` has `UNIQUE (chat_id, seq)` and CHECKs on `role` (`user`, `assistant`) and `status` (`complete`, `streaming`, `stopped`, `failed`). `advisor_llm_calls` keeps the raw `request` and `response` as JSONB plus token counts and timings, so the chat is the only place that stores them (they hold the user's financial data, so deleting the chat or account deletes them). `advisor_tool_calls.text_offset` is the length of the answer text when the call started, so the UI shows the row in place. `specialist` (`analyst`, `explorer`) is set on calls made by a specialist; `parent_call_id` is the call id of the delegation (an `ask_*` tool call) they belong to. Both are NULL for the coordinator's own calls and for rows from before `0016`. Titles are at most 80 characters.
 
 ### 1.3 Known issues (most serious first)
 

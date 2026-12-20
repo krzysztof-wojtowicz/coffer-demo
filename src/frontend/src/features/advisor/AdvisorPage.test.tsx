@@ -764,3 +764,163 @@ describe('MCP tools', () => {
     expect(screen.queryByRole('button', { name: 'Co słychać w wiadomościach o moich spółkach?' })).toBeNull()
   })
 })
+
+describe('specialists (delegation)', () => {
+  const delegationCall = (extra: Record<string, unknown> = {}) =>
+    savedCall({
+      id: 10,
+      call_id: 'd1',
+      name: 'ask_analyst',
+      label: 'Analityk analizuje dane…',
+      source: 'specialist',
+      args: { task: 'Wydatki według kategorii' },
+      result: { report: 'Jedzenie: 350,42 zł' },
+      specialist: null,
+      parent_call_id: null,
+      ...extra,
+    })
+  const nestedCall = (extra: Record<string, unknown> = {}) =>
+    savedCall({ id: 11, call_id: 'a1', specialist: 'analyst', parent_call_id: 'd1', ...extra })
+
+  it('Running delegation: the row shows the running label and the specialist calls appear inside it', async () => {
+    setup()
+    const stream = controlled()
+    h.routes['POST /api/advisor/messages'] = () => stream.response()
+    h.routes['GET /api/advisor/chats/7'] = () =>
+      json(detail(7, [userMsg(1, 1, 'Ile wydałem?'), botMsg(2, 2, 'Wydałeś 350,42 zł.')]))
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'Ile wydałem?{Enter}')
+    stream.push([
+      ['chat', { chat_id: 7, title: 'Ile wydałem?' }],
+      ['user_message', { id: 1 }],
+      [
+        'tool_call',
+        {
+          call_id: 'd1',
+          name: 'ask_analyst',
+          label: 'Analityk analizuje dane…',
+          source: 'specialist',
+          args: { task: 'Wydatki według kategorii' },
+          specialist: null,
+          parent_call_id: null,
+        },
+      ],
+    ])
+    const row = await screen.findByTestId('delegation')
+    expect(row.getAttribute('data-status')).toBe('running')
+    expect(row.textContent).toContain('Analityk')
+    expect(row.textContent).toContain('Analityk analizuje dane…')
+    expect(row.textContent).toContain('Wydatki według kategorii')
+    expect(within(row).queryByTestId('tool-call')).toBeNull()
+
+    stream.push([
+      [
+        'tool_call',
+        {
+          call_id: 'a1',
+          name: 'spending_by_category',
+          label: 'Liczę wydatki według kategorii',
+          source: 'builtin',
+          args: { from_month: '2026-08', to_month: '2026-10' },
+          specialist: 'analyst',
+          parent_call_id: 'd1',
+        },
+      ],
+    ])
+    const inner = await within(row).findByTestId('tool-call')
+    expect(inner.textContent).toContain('Liczę wydatki według kategorii')
+    expect(screen.getAllByTestId('tool-call')).toHaveLength(1)
+
+    stream.push([
+      ['tool_result', { call_id: 'a1', status: 'ok', duration_ms: 5, result: {} }],
+      ['tool_result', { call_id: 'd1', status: 'ok', duration_ms: 50, result: { report: 'r' } }],
+      ['text', { delta: 'Wydałeś 350,42 zł.' }],
+      ['done', { message_id: 2, status: 'complete', usage: {} }],
+    ])
+    stream.close()
+    expect(await screen.findByText('Wydałeś 350,42 zł.')).toBeTruthy()
+  })
+
+  it('a saved chat shows the delegation row with its nested tool calls', async () => {
+    setup({
+      chat: detail(5, [
+        userMsg(1, 1, 'x'),
+        botMsg(2, 2, 'ok', { tool_calls: [delegationCall(), nestedCall()] }),
+      ]),
+    })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('delegation')
+    expect(row.getAttribute('data-status')).toBe('ok')
+    expect(row.textContent).toContain('Analityk')
+    expect(within(row).getByTestId('tool-call').textContent).toContain('Liczę wydatki według kategorii')
+    expect(screen.getAllByTestId('tool-call')).toHaveLength(1)
+  })
+
+  it('a blocked delegation shows "Zablokowano (prywatność)" and the reason', async () => {
+    const blocked = delegationCall({
+      name: 'ask_explorer',
+      label: 'Eksplorator szuka w internecie…',
+      args: { task: 'znajdź ETF za 4321.50 zł' },
+      status: 'blocked',
+      result: { error: 'blocked', reason: 'Zapytanie zawiera kwotę z Twoich danych' },
+    })
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'ok', { tool_calls: [blocked] })]) })
+    renderAt('/doradca/5')
+    const row = await screen.findByTestId('delegation')
+    expect(row.getAttribute('data-status')).toBe('blocked')
+    expect(row.textContent).toContain('Eksplorator')
+    expect(row.textContent).toContain('Zablokowano (prywatność)')
+    await userEvent.click(within(row).getAllByRole('button')[0])
+    await userEvent.click(within(row).getAllByRole('button')[0])
+    expect(row.textContent).toContain('Zapytanie zawiera kwotę z Twoich danych')
+  })
+
+  it('an old chat without specialist fields renders its calls flat', async () => {
+    const old = savedCall()
+    delete (old as Record<string, unknown>).specialist
+    delete (old as Record<string, unknown>).parent_call_id
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'ok', { tool_calls: [old] })]) })
+    renderAt('/doradca/5')
+    expect((await screen.findByTestId('tool-call')).textContent).toContain('Liczę wydatki według kategorii')
+    expect(screen.queryByTestId('delegation')).toBeNull()
+  })
+
+  it('Open the panel: tools are grouped by specialist', async () => {
+    setup({
+      status: {
+        ...online(),
+        specialists: [
+          {
+            name: 'analyst',
+            label: 'Analityk',
+            tools: [
+              { name: 'spending_by_category', label: 'Liczę wydatki według kategorii' },
+              { name: 'portfolio_insights', label: 'Analizuję portfel' },
+            ],
+          },
+          {
+            name: 'explorer',
+            label: 'Eksplorator',
+            tools: [{ name: 'stockatoo-market__news', label: 'Szukam wiadomości o spółce' }],
+          },
+        ],
+        mcp_servers: [
+          { name: 'stockatoo-market', status: 'available', tools: [{ name: 'news', label: 'Szukam wiadomości o spółce' }] },
+        ],
+      },
+    })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const sections = await screen.findAllByTestId('specialist')
+    expect(sections.map((s) => within(s).getByRole('heading', { level: 4 }).textContent)).toEqual([
+      'Analityk',
+      'Eksplorator',
+    ])
+    expect(sections[0].textContent).toContain('Liczę wydatki według kategorii')
+    expect(sections[0].textContent).toContain('Analizuję portfel')
+    expect(sections[0].textContent).not.toContain('Szukam wiadomości o spółce')
+    expect(sections[1].textContent).toContain('Szukam wiadomości o spółce')
+    expect(screen.getByText('stockatoo-market')).toBeTruthy()
+    expect(screen.getByText('dostępny')).toBeTruthy()
+  })
+})

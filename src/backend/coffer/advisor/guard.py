@@ -33,7 +33,9 @@ BAD_URL = "Nieprawidłowy adres URL"
 
 _URL_KEYS = {"url", "link", "href"}
 # Money in the snapshot is always "<number> PLN"; dates and percentages are not amounts.
-_PLN = re.compile(r"(?<![\d.,])(-?\d+(?: \d{3})*(?:[.,]\d+)?) PLN")
+_PLN = re.compile(
+    r"(?<![\d.,])(-?\d+(?: \d{3})*(?:[.,]\d+)?) ?(?:PLN|zł|zl|złotych|złote|złoty)\b", re.IGNORECASE
+)
 _PLAIN_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _NOT_MONEY = ("_pct", "_pp")  # shares and gaps in results are percentages, not amounts
 _dns = ThreadPoolExecutor(max_workers=4, thread_name_prefix="guard-dns")
@@ -97,7 +99,7 @@ class Taint:
     amounts: list[Decimal] = field(default_factory=list)  # money amounts, any sign
 
     def add_text(self, text: str) -> None:
-        """Every "<number> PLN" amount of free text (the snapshot)."""
+        """Every "<number> PLN/zł" amount of free text (the snapshot, an analyst report)."""
         for match in _PLN.finditer(_spaces(text)):
             try:
                 self.amounts.append(Decimal(match.group(1).replace(" ", "").replace(",", ".")))

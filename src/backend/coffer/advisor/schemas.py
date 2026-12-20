@@ -56,6 +56,11 @@ class McpServerOut(BaseModel):
     tools: list[ToolInfoOut]
 
 
+class SpecialistInfoOut(BaseModel):
+    label: str
+    tools: list[ToolInfoOut]
+
+
 class StatusOut(BaseModel):
     available: bool
     error: str | None  # Polish explanation when not available
@@ -63,6 +68,7 @@ class StatusOut(BaseModel):
     default_model: str | None
     mcp_servers: list[McpServerOut] = []
     builtin_tools: list[ToolInfoOut] = []
+    specialists: list[SpecialistInfoOut] = []
 
 
 class ChatOut(BaseModel):
@@ -92,6 +98,8 @@ class ToolCallOut(BaseModel):
     status: str
     duration_ms: int
     text_offset: int
+    specialist: str | None  # who made the call; None for Stocky
+    parent_call_id: str | None  # the delegation it belongs to
     created_at: dt.datetime
 
 
@@ -134,6 +142,8 @@ class LlmCallOut(BaseModel):
     load_ms: int
     eval_ms: int
     status: str
+    specialist: str | None
+    parent_call_id: str | None
     created_at: dt.datetime
 
 
@@ -151,6 +161,12 @@ class ServerStatOut(BaseModel):
     blocked: int
 
 
+class SpecialistStatOut(BaseModel):
+    name: str
+    delegations: int
+    llm_calls: int
+
+
 class UsageOut(BaseModel):
     llm_calls: int
     prompt_tokens: int
@@ -161,6 +177,7 @@ class UsageOut(BaseModel):
     models: list[str]
     tools: list[ToolStatOut]
     servers: list[ServerStatOut]
+    specialists: list[SpecialistStatOut]
 
 
 class AdvancedOut(BaseModel):

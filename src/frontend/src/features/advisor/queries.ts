@@ -23,6 +23,19 @@ export type ToolCall = {
   status: string
   duration_ms?: number | null
   text_offset: number
+  specialist?: string | null
+  parent_call_id?: string | null
+}
+
+/** Top-level calls plus the nested ones keyed by their delegation; old chats have no parents and stay flat. */
+export function groupByParent(calls: ToolCall[]) {
+  const children = new Map<string, ToolCall[]>()
+  const top: ToolCall[] = []
+  for (const c of calls) {
+    if (c.parent_call_id) children.set(c.parent_call_id, [...(children.get(c.parent_call_id) ?? []), c])
+    else top.push(c)
+  }
+  return { top, children }
 }
 
 export class HttpError extends Error {
