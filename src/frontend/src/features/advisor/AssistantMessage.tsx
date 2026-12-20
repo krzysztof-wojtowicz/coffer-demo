@@ -4,8 +4,8 @@ import { StockyAvatar } from '../../components/Logo'
 import { pl } from '../../i18n/pl'
 import { ThinkingBlock } from './ThinkingBlock'
 import { ToolCallRow } from './ToolCallRow'
-import { Sources } from './Sources'
-import { groupByParent, type MessageStatus, type Source, type ToolCall } from './queries'
+import { LegalSources, Sources } from './Sources'
+import { groupByParent, type MessageStatus, type LegalSource, type Source, type ToolCall } from './queries'
 
 export type Part = { kind: 'text'; text: string } | { kind: 'tool'; call: ToolCall }
 
@@ -33,6 +33,7 @@ export function AssistantMessage({
   toolCalls = [],
   status = 'complete',
   sources = [],
+  legalSources = [],
   working = false,
 }: {
   text: string
@@ -40,6 +41,7 @@ export function AssistantMessage({
   toolCalls?: ToolCall[]
   status?: MessageStatus
   sources?: Source[]
+  legalSources?: LegalSource[]
   working?: boolean
 }) {
   const { top, children } = groupByParent(toolCalls)
@@ -67,6 +69,7 @@ export function AssistantMessage({
           ),
         )}
         <Sources sources={sources} />
+        <LegalSources sources={legalSources} />
         {status === 'stopped' && <p className="text-xs text-muted">{pl.advisor.stopped}</p>}
         {status === 'failed' && (
           <p role="alert" className="text-sm text-negative">

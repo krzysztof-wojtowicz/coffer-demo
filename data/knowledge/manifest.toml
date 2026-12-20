@@ -1,0 +1,50 @@
+# Polish acts for the legal advisor. Texts are plain text converted from the consolidated
+# texts published on ISAP / api.sejm.gov.pl (acts are not protected by copyright, art. 4
+# of the copyright act). Add a new [[acts.versions]] entry for every kept version; run
+# `make knowledge` to (re)build.
+# A consolidated text covers amendments published before its date; later amendments are
+# not included until a newer consolidated text (or a version of their own) is added.
+
+[[acts]]
+key = "pit"
+title = "Ustawa o podatku dochodowym od osób fizycznych"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2026 poz. 592"
+version_date = 2026-04-30
+in_force_from = 2026-04-30
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20260000592"
+file = "acts/pit-2026-04-30.txt"
+
+[[acts]]
+key = "ike-ikze"
+title = "Ustawa o indywidualnych kontach emerytalnych oraz indywidualnych kontach zabezpieczenia emerytalnego"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2026 poz. 91"
+version_date = 2026-01-28
+in_force_from = 2026-01-28
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20260000091"
+file = "acts/ike-ikze-2026-01-28.txt"
+
+[[acts]]
+key = "ppk"
+title = "Ustawa o pracowniczych planach kapitałowych"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2026 poz. 192"
+version_date = 2026-02-19
+in_force_from = 2026-02-19
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20260000192"
+file = "acts/ppk-2026-02-19.txt"
+
+[[acts]]
+key = "oki"
+title = "Ustawa o osobistych kontach inwestycyjnych"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2026 poz. 1098"
+version_date = 2026-08-18
+in_force_from = 2027-01-01
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20260001098"
+file = "acts/oki-2026-08-18.txt"

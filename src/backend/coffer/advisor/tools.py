@@ -5,13 +5,15 @@ decimal string computed by `coffer.analytics`; the currency is stated once per r
 """
 
 import datetime as dt
+import itertools
 import json
 import time
-from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import Annotated, Any
 
+import httpx
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -20,6 +22,7 @@ from coffer.analytics.planning import savings_plan
 from coffer.analytics.spending import category_breakdown
 from coffer.budget import service as budget
 from coffer.core.months import MonthStr, parse_month
+from coffer.knowledge import service as knowledge
 from coffer.market import service as market
 from coffer.portfolio import service as portfolio
 from coffer.profile import service as profile_service
@@ -35,6 +38,8 @@ class ToolContext:
     user_id: int
     today: dt.date
     session_factory: sessionmaker[Session]
+    # Passage numbers of `search_law` continue across calls, so a cited [n] is unambiguous.
+    passage_numbers: Iterator[int] = field(default_factory=lambda: itertools.count(1))
 
 
 class ToolError(Exception):
@@ -330,6 +335,47 @@ def _plan(_ctx: ToolContext, p: _PlanParams) -> dict[str, Any]:
     }
 
 
+class _LawParams(BaseModel):
+    query: str = Field(
+        min_length=1, max_length=500, description="Pytanie lub słowa kluczowe, po polsku"
+    )
+    as_of: dt.date | None = Field(
+        None, description="Data, na którą szukać przepisów (RRRR-MM-DD); domyślnie dziś"
+    )
+
+
+def _law(ctx: ToolContext, p: _LawParams) -> dict[str, Any]:
+    day = p.as_of or ctx.today
+    try:
+        with ctx.session_factory() as db:
+            found = knowledge.search(db, knowledge.get_embedder(), p.query, day)
+    except httpx.HTTPError as exc:
+        raise ToolError("Baza przepisów jest chwilowo niedostępna") from exc
+    # The stored result is cut at MAX_RESULT_CHARS, which would break the cited-source list:
+    # shorten the passage texts until all of them fit.
+    numbers = [next(ctx.passage_numbers) for _ in found]
+    for cap in (1200, 900, 600, 400):
+        passages = [
+            {
+                "n": n,
+                "act": f.act_title,
+                "act_key": f.act_key,
+                "dz_u_ref": f.dz_u_ref,
+                "unit": f.unit,
+                "text": f.text if len(f.text) <= cap else f.text[:cap].rstrip() + "…",
+                "version_date": f.version_date,
+                "in_force_from": f.in_force_from,
+                "in_force_to": f.in_force_to,
+                "source_url": f.source_url,
+            }
+            for n, f in zip(numbers, found, strict=True)
+        ]
+        result = {"as_of": day, "passages": passages}
+        if len(json.dumps(result, default=str, ensure_ascii=False)) <= MAX_RESULT_CHARS:
+            break
+    return result
+
+
 def builtin_tools() -> dict[str, Tool]:
     tools = [
         Tool(
@@ -441,3 +487,16 @@ def call(
 
 
 REGISTRY = builtin_tools()
+
+# Only the legal specialist gets these (`Specialist.knowledge_tools`); never part of REGISTRY.
+KNOWLEDGE_TOOLS = {
+    "search_law": Tool(
+        "search_law",
+        "Szukanie w ustawach",
+        "Szuka w tekstach ustaw (PIT, IKE/IKZE, OKI, PPK) przepisów obowiązujących w danym "
+        "dniu. Zwraca ponumerowane fragmenty z artykułem, wersją i datami obowiązywania.",
+        _LawParams,
+        _law,
+        source="knowledge",
+    )
+}

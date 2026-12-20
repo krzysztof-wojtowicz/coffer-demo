@@ -13,6 +13,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy import text as sql_text
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -1558,7 +1559,7 @@ def _seed_last_month(db, user, category_id, amount="-4321.50") -> None:
     add_tx(db, user, last, amount, category_id("Jedzenie"))
 
 
-def test_stocky_is_offered_the_specialists_as_tools(auth_client, llm) -> None:
+def test_stocky_is_offered_the_specialists_as_tools(auth_client, llm, knowledge_no_model) -> None:
     llm.turns = [text_turn("ok")]
     send(auth_client, "Cześć")
     # Stocky: the two specialists and his own calculation tools, no other data or network tool
@@ -2632,3 +2633,337 @@ def test_real_news_question_calls_news_and_lists_sources(real_mcp_app) -> None:
     _, events, _ = send(real_mcp_app, "Co słychać w wiadomościach o PKN.WA?", model=SMOKE_MODEL)
     assert "stockatoo-market__ticker_news" in _tools_used(real_mcp_app, events)
     assert one(events, "done")["sources"]
+
+
+# --- add-legal-knowledge: legal specialist ---
+
+LEGAL = "legal"
+LEGAL_ONLY_TOOLS = {"search_law"}
+KNOWLEDGE_MANIFEST = Path(__file__).parent.parent / "knowledge" / "fixtures" / "manifest.toml"
+
+
+def _wipe_knowledge(engine) -> None:
+    with engine.begin() as conn:
+        conn.execute(
+            sql_text("TRUNCATE knowledge_passages, knowledge_documents RESTART IDENTITY CASCADE")
+        )
+
+
+@pytest.fixture
+def knowledge_on(db: Session, test_engine, monkeypatch):
+    """Embedding model 'installed' and the fixture corpus built with the fake embedder."""
+    from coffer.knowledge import ingest
+    from coffer.knowledge import service as knowledge
+    from tests.knowledge.test_knowledge import FakeEmbedder
+
+    _wipe_knowledge(test_engine)
+    fake = FakeEmbedder()
+    monkeypatch.setattr(knowledge, "get_embedder", lambda: fake)
+    monkeypatch.setattr(knowledge, "model_installed", lambda: True)
+    ingest.refresh(db, fake, KNOWLEDGE_MANIFEST)
+    db.commit()
+    yield fake
+    db.rollback()  # end the test session's open transaction, or TRUNCATE waits on its lock
+    _wipe_knowledge(test_engine)
+
+
+@pytest.fixture
+def knowledge_empty(test_engine, monkeypatch):
+    """Model installed but the corpus not built."""
+    from coffer.knowledge import service as knowledge
+    from tests.knowledge.test_knowledge import FakeEmbedder
+
+    _wipe_knowledge(test_engine)
+    fake = FakeEmbedder()
+    monkeypatch.setattr(knowledge, "get_embedder", lambda: fake)
+    monkeypatch.setattr(knowledge, "model_installed", lambda: True)
+    yield fake
+
+
+@pytest.fixture
+def knowledge_no_model(test_engine, monkeypatch):
+    from coffer.knowledge import service as knowledge
+
+    _wipe_knowledge(test_engine)
+    monkeypatch.setattr(knowledge, "model_installed", lambda: False)
+
+
+BELKA = {"query": "podatek Belki od zysków kapitałowych", "as_of": "2026-01-01"}
+IKZE = {"query": "wpłaty na IKZE roczny limit wpłat", "as_of": "2026-01-01"}
+
+
+def _legal_specs(client) -> dict:
+    return {s["name"]: s for s in client.get("/api/advisor/status").json()["specialists"]}
+
+
+def test_legal_advisor_is_offered_when_the_knowledge_base_is_ready(
+    auth_client, llm, knowledge_on
+) -> None:
+    llm.turns = [text_turn("ok")]
+    send(auth_client, "Cześć")
+    assert "ask_legal" in tool_names(llm.requests[0])
+
+
+def test_tax_question_is_delegated_and_cites_the_passages(auth_client, llm, knowledge_on) -> None:
+    llm.turns = delegate(
+        "ask_legal",
+        "Czy podatek Belki dotyczy zysku z ETF-u na IKE?",
+        [
+            tool_turn("search_law", BELKA, call_id="l1"),
+            tool_turn("search_law", IKZE, call_id="l2"),
+            text_turn("Podatek Belki obowiązuje [1]."),
+        ],
+    ) + [text_turn("Tak, zapłacisz podatek (art. 30a).")]
+    code, events, _ = send(auth_client, "Czy zapłacę podatek Belki od zysku z ETF-u na IKE?")
+    assert code == 200
+    (d,) = delegations(events)
+    assert (
+        d["name"] == "ask_legal" and d["source"] == "specialist" and "Doradca prawny" in d["label"]
+    )
+    inner = nested(events, d["call_id"])
+    assert [c["name"] for c in inner] == ["search_law", "search_law"]
+    assert all(c["specialist"] == LEGAL and c["source"] == "knowledge" for c in inner)
+    assert all(c["label"] == "Szukanie w ustawach" for c in inner)
+    res = result_of(events, "l1")
+    assert res["status"] == "ok" and res["result"]["as_of"] == "2026-01-01"
+    assert any(p["act_key"] == "pit" for p in res["result"]["passages"])
+    done = one(events, "done")
+    assert done["status"] == "complete"
+    units = {(s["act"], s["unit"]) for s in done["legal_sources"]}
+    assert any("podatku dochodowym" in act and u.startswith("art. 30a") for act, u in units)
+
+
+def test_search_law_passages_carry_numbers_and_metadata(auth_client, llm, knowledge_on) -> None:
+    llm.turns = via("ask_legal", [tool_turn("search_law", BELKA, call_id="l1")], text_turn("ok"))
+    events = send(auth_client, "Podatek Belki?")[1]
+    passages = result_of(events, "l1")["result"]["passages"]
+    assert passages and [p["n"] for p in passages] == list(range(1, len(passages) + 1))
+    assert len(passages) <= 8
+    for p in passages:
+        assert {"act", "act_key", "dz_u_ref", "unit", "text", "version_date", "in_force_from",
+                "in_force_to", "source_url"} <= set(p)  # fmt: skip
+        assert p["source_url"].startswith("https://isap.sejm.gov.pl/")
+
+
+def test_search_law_respects_the_requested_date(auth_client, llm, knowledge_on) -> None:
+    q = "osobiste konto inwestycyjne limit wpłat"
+    llm.turns = via(
+        "ask_legal",
+        [
+            tool_turn("search_law", {"query": q, "as_of": "2026-12-19"}, call_id="l1"),
+            tool_turn("search_law", {"query": q, "as_of": "2027-03-01"}, call_id="l2"),
+        ],
+        text_turn("ok"),
+    )
+    events = send(auth_client, "OKI?")[1]
+    before = result_of(events, "l1")["result"]["passages"]
+    after = result_of(events, "l2")["result"]["passages"]
+    assert all(p["act_key"] != "oki" for p in before)
+    assert any(p["act_key"] == "oki" and p["in_force_from"] == "2027-01-01" for p in after)
+
+
+def test_nothing_in_the_knowledge_base_cites_no_act(auth_client, llm, knowledge_on, db) -> None:
+    # nothing is in force in 1990, so the search finds no passage at all
+    llm.turns = via(
+        "ask_legal",
+        [
+            tool_turn(
+                "search_law",
+                {"query": "podatek od kryptowalut", "as_of": "1990-01-01"},
+                call_id="l1",
+            )
+        ],
+        text_turn("Baza wiedzy nie zawiera źródła na to pytanie."),
+    )
+    events = send(auth_client, "Jak opodatkowane są kryptowaluty?")[1]
+    assert result_of(events, "l1")["result"]["passages"] == []
+    done = one(events, "done")
+    assert not done.get("legal_sources")
+    cid = chat_id_of(events)
+    msg = auth_client.get(f"/api/advisor/chats/{cid}").json()["messages"][1]
+    assert msg["legal_sources"] == []
+
+
+def test_legal_rules_and_user_numbers_go_to_two_specialists(
+    auth_client, llm, knowledge_on, db, user, category_id
+) -> None:
+    _seed_last_month(db, user, category_id)
+    llm.turns = [
+        tool_turn("ask_legal", {"task": "Limit wpłat na IKZE i ulga podatkowa"}, call_id="d1"),
+        tool_turn("search_law", IKZE, call_id="l1"),
+        text_turn("Raport prawny."),
+        tool_turn("ask_analyst", {"task": "Ile mogę odłożyć miesięcznie?"}, call_id="d2"),
+        text_turn("Raport analityka."),
+        text_turn("Wpłacając na IKZE zaoszczędzisz podatek."),
+    ]
+    cid = chat_id_of(send(auth_client, "Ile zaoszczędzę na podatku, wpłacając na IKZE?")[1])
+    legal_req = llm.requests[1]
+    assert [m["role"] for m in legal_req.messages] == ["system", "user"]
+    blob = json.dumps(legal_req.messages, ensure_ascii=False)
+    assert "4321" not in blob and "Jedzenie" not in blob and "Dzisiejsza data" not in blob
+    names = tool_names(legal_req)
+    assert names == LEGAL_ONLY_TOOLS
+    assert not any("__" in n for n in names)
+    raw = auth_client.get(f"/api/advisor/chats/{cid}/advanced").json()["llm_calls"][1]
+    assert raw["specialist"] == LEGAL
+    assert "4321" not in json.dumps(raw["request"], ensure_ascii=False)
+    assert {t["function"]["name"] for t in raw["request"]["tools"]} == LEGAL_ONLY_TOOLS
+    analyst_req = next(r for r in llm.requests if "spending_by_category" in tool_names(r))
+    assert "search_law" not in tool_names(analyst_req)
+
+
+def test_legal_question_is_delegated_to_the_legal_advisor(auth_client, llm, knowledge_on) -> None:
+    llm.turns = via(
+        "ask_legal",
+        [tool_turn("search_law", IKZE, call_id="l1")],
+        text_turn("Limit wynika z ustawy."),
+        task="Limit wpłat na IKZE w tym roku",
+    )
+    events = send(auth_client, "Ile mogę wpłacić na IKZE w tym roku?")[1]
+    (d,) = delegations(events)
+    assert d["name"] == "ask_legal"
+    (inner,) = nested(events, d["call_id"])
+    assert inner["name"] == "search_law" and inner["specialist"] == LEGAL
+    assert result_of(events, d["call_id"])["status"] == "ok"
+    assert one(events, "done")["status"] == "complete"
+
+
+def test_cited_passages_are_listed_from_the_tool_results_and_saved(
+    auth_client, llm, knowledge_on
+) -> None:
+    llm.turns = delegate(
+        "ask_legal",
+        "Limit wpłat na IKZE",
+        [tool_turn("search_law", IKZE, call_id="l1"), text_turn("Limit opisuje [1] i [2].")],
+    ) + [text_turn("Limit opisuje art. 999 Ustawy Fikcyjnej.")]  # invented citation in the answer
+    events = send(auth_client, "Limit na IKZE?")[1]
+    done = one(events, "done")
+    returned = result_of(events, "l1")["result"]["passages"]
+    sources = done["legal_sources"]
+    assert len(sources) == min(2, len(returned))
+    for s in sources:
+        assert set(s) >= {"act", "dz_u_ref", "unit", "version_date", "source_url"}
+        assert s["source_url"].startswith("https://isap.sejm.gov.pl/")
+    returned_units = {(p["act"], p["unit"]) for p in returned}
+    assert {(s["act"], s["unit"]) for s in sources} <= returned_units
+    assert not any("999" in s["unit"] or "Fikcyjnej" in s["act"] for s in sources)
+    cid = chat_id_of(events)
+    msg = auth_client.get(f"/api/advisor/chats/{cid}").json()["messages"][1]
+    assert msg["legal_sources"] == sources
+
+
+def test_no_legal_sources_when_the_knowledge_base_was_not_used(
+    auth_client, llm, knowledge_on
+) -> None:
+    llm.turns = via("ask_analyst", [tool_turn("calculate", {"expression": "2+2"})], text_turn("4"))
+    events = send(auth_client, "2+2")[1]
+    assert not one(events, "done").get("legal_sources")
+    cid = chat_id_of(events)
+    msg = auth_client.get(f"/api/advisor/chats/{cid}").json()["messages"][1]
+    assert msg["legal_sources"] == []
+
+
+def test_legal_sources_of_another_users_chat_are_not_visible(
+    auth_client, other_auth_client, llm, knowledge_on
+) -> None:
+    llm.turns = via("ask_legal", [tool_turn("search_law", IKZE)], text_turn("ok"))
+    cid = chat_id_of(send(auth_client, "Limit na IKZE?")[1])
+    assert other_auth_client.get(f"/api/advisor/chats/{cid}").status_code == 404
+
+
+def test_embedding_model_missing_hides_the_legal_advisor(
+    auth_client, llm, knowledge_no_model
+) -> None:
+    llm.turns = [text_turn("Baza wiedzy prawnej jest niedostępna.")]
+    code, events, _ = send(auth_client, "Ile mogę wpłacić na IKZE w tym roku?")
+    assert code == 200 and one(events, "done")["status"] == "complete"
+    assert "ask_legal" not in tool_names(llm.requests[0])
+    assert {"ask_analyst", "ask_explorer"} <= tool_names(llm.requests[0])
+    legal = _legal_specs(auth_client)[LEGAL]
+    assert legal["label"] == "Doradca prawny"
+    assert legal["status"] != "available"
+    assert legal["reason"] == "Zainstaluj model `bge-m3`"
+
+
+def test_empty_knowledge_base_hides_the_legal_advisor(auth_client, llm, knowledge_empty) -> None:
+    llm.turns = [text_turn("ok")]
+    send(auth_client, "Cześć")
+    assert "ask_legal" not in tool_names(llm.requests[0])
+    legal = _legal_specs(auth_client)[LEGAL]
+    assert legal["status"] != "available"
+    assert legal["reason"] == "Uruchom `make knowledge`"
+
+
+def test_unavailable_legal_advisor_does_not_break_other_delegations(
+    auth_client, llm, knowledge_no_model
+) -> None:
+    llm.turns = via("ask_analyst", [tool_turn("calculate", {"expression": "2+2"})], text_turn("4"))
+    code, events, _ = send(auth_client, "2+2")
+    assert code == 200 and one(events, "done")["status"] == "complete"
+
+
+def test_panel_lists_the_legal_advisor_with_its_tool_and_status(
+    auth_client, llm, knowledge_on
+) -> None:
+    specs = _legal_specs(auth_client)
+    legal = specs[LEGAL]
+    assert legal["label"] == "Doradca prawny"
+    assert legal["status"] == "available" and legal["reason"] is None
+    assert [(t["name"], t["label"]) for t in legal["tools"]] == [
+        ("search_law", "Szukanie w ustawach")
+    ]
+    assert {"analyst", "explorer"} <= set(specs)
+    assert all(s["status"] in ("available", "unavailable") for s in specs.values())
+
+
+def test_unavailable_legal_advisor_still_lists_its_tool_in_the_panel(
+    auth_client, llm, knowledge_no_model
+) -> None:
+    legal = _legal_specs(auth_client)[LEGAL]
+    assert [t["label"] for t in legal["tools"]] == ["Szukanie w ustawach"]
+
+
+def test_report_citing_no_passage_lists_no_legal_sources(auth_client, llm, knowledge_on) -> None:
+    # the search finds passages on a normal date, but the legal report cites none of them
+    llm.turns = delegate(
+        "ask_legal",
+        "Opodatkowanie kryptowalut",
+        [
+            tool_turn("search_law", {"query": "kryptowaluty", "as_of": "2026-01-01"}, call_id="l1"),
+            text_turn("Baza wiedzy nie ma źródła dla tego pytania."),
+        ],
+    ) + [text_turn("Baza wiedzy nie zawiera źródła na to pytanie.")]
+    events = send(auth_client, "Jak opodatkowane są kryptowaluty?")[1]
+    assert result_of(events, "l1")["result"]["passages"]  # something was returned
+    assert not one(events, "done").get("legal_sources")
+    cid = chat_id_of(events)
+    msg = auth_client.get(f"/api/advisor/chats/{cid}").json()["messages"][1]
+    assert msg["legal_sources"] == []
+
+
+def test_two_searches_number_passages_continuously_and_citation_picks_one(
+    auth_client, llm, knowledge_on, db
+) -> None:
+    from coffer.knowledge import service as knowledge
+
+    first_count = len(knowledge.search(db, knowledge_on, BELKA["query"], dt.date(2026, 1, 1)))
+    second_first = first_count + 1
+    llm.turns = delegate(
+        "ask_legal",
+        "Podatek i limit IKZE",
+        [
+            tool_turn("search_law", BELKA, call_id="l1"),
+            tool_turn("search_law", IKZE, call_id="l2"),
+            text_turn(f"Limit wynika z [{second_first}]."),
+        ],
+    ) + [text_turn("Limit wynika z ustawy.")]
+    events = send(auth_client, "Podatek i limit na IKZE?")[1]
+    p1 = result_of(events, "l1")["result"]["passages"]
+    p2 = result_of(events, "l2")["result"]["passages"]
+    numbers = [p["n"] for p in p1 + p2]
+    assert numbers == list(range(1, len(numbers) + 1))
+    assert p2[0]["n"] == second_first
+    sources = one(events, "done")["legal_sources"]
+    assert len(sources) == 1
+    assert (sources[0]["act"], sources[0]["unit"]) == (p2[0]["act"], p2[0]["unit"])
+    assert sources[0]["source_url"] == p2[0]["source_url"]

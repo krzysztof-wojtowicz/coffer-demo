@@ -7,15 +7,22 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from coffer.accounts import service as accounts
-from coffer.advisor import guard, loop, mcp, runs, sources, specialists
+from coffer.advisor import guard, legal_sources, loop, mcp, runs, sources, specialists
 from coffer.advisor.llm import LLM, LLMUnavailable, ModelInfo
 from coffer.advisor.models import Chat, LlmCall, Message, ToolCall
-from coffer.advisor.prompt import COORDINATOR_PROMPT, PROMPT_VERSION, build_messages, with_snapshot
+from coffer.advisor.prompt import (
+    COORDINATOR_PROMPT,
+    KNOWLEDGE_DOWN,
+    PROMPT_VERSION,
+    build_messages,
+    with_snapshot,
+)
 from coffer.advisor.schemas import (
     AdvancedOut,
     ChatDetailOut,
     ChatOut,
     ChatPatch,
+    LegalSourceOut,
     LlmCallOut,
     McpServerOut,
     MessageOut,
@@ -29,11 +36,12 @@ from coffer.advisor.schemas import (
     UsageOut,
 )
 from coffer.advisor.snapshot import build as build_snapshot
-from coffer.advisor.tools import REGISTRY, ToolContext
+from coffer.advisor.tools import KNOWLEDGE_TOOLS, REGISTRY, ToolContext
 from coffer.analytics.usage import LlmCallUsage, ToolCallUsage, chat_usage
 from coffer.core.clock import today
 from coffer.core.config import get_settings
 from coffer.core.db import get_owned
+from coffer.knowledge import service as knowledge
 
 COORDINATOR_TEMPERATURE = 0.2  # steadier tool choice for the small local model
 NOT_FOUND = "Nie znaleziono czatu."
@@ -74,9 +82,10 @@ def _default_model(models: list[ModelInfo]) -> ModelInfo:
     return next((m for m in models if m.name == wanted), models[0])
 
 
-def status(llm: LLM) -> StatusOut:
+def status(llm: LLM, db: Session) -> StatusOut:
     hub = mcp.current_hub()
     servers = hub.status() if hub else []
+    law = knowledge.status(db)
     tools = {
         "mcp_servers": [
             McpServerOut(
@@ -89,11 +98,19 @@ def status(llm: LLM) -> StatusOut:
         "builtin_tools": [ToolInfoOut(name=t.name, label=t.label_pl) for t in REGISTRY.values()],
         "specialists": [
             SpecialistInfoOut(
+                name=sp.name,
                 label=sp.label_pl,
+                status="unavailable" if sp.name == "legal" and not law.available else "available",
+                reason=None if sp.name != "legal" else law.reason,
                 tools=[
                     *(
                         ToolInfoOut(name=t.name, label=t.label_pl)
                         for t in REGISTRY.values()
+                        if sp.gets(t)
+                    ),
+                    *(
+                        ToolInfoOut(name=t.name, label=t.label_pl)
+                        for t in KNOWLEDGE_TOOLS.values()
                         if sp.gets(t)
                     ),
                     *(
@@ -137,7 +154,9 @@ def _chat_out(chat: Chat) -> ChatOut:
 
 
 def _tool_call_out(row: ToolCall) -> ToolCallOut:
-    tool = REGISTRY.get(row.name) or specialists.TOOLS.get(row.name)
+    tool = (
+        REGISTRY.get(row.name) or KNOWLEDGE_TOOLS.get(row.name) or specialists.TOOLS.get(row.name)
+    )
     label = tool.label_pl if tool else mcp.label_for(row.name) or row.name
     return ToolCallOut(
         id=row.id,
@@ -193,6 +212,11 @@ def get_chat(db: Session, user_id: int, chat_id: int) -> ChatDetailOut | None:
                             for t in by_message.get(m.id, [])
                         )
                     ),
+                    "legal_sources": _legal_out(
+                        legal_sources.collect(
+                            (t.name, t.result, t.status) for t in by_message.get(m.id, [])
+                        )
+                    ),
                 }
             )
             for m in messages
@@ -207,6 +231,10 @@ def _local_date(moment: Any) -> Any:
 
 def _sources_out(found: list[sources.Source]) -> list[SourceOut]:
     return [SourceOut(url=s.url, fetched_at=s.fetched_at) for s in found]
+
+
+def _legal_out(found: list[legal_sources.LegalSource]) -> list[LegalSourceOut]:
+    return [LegalSourceOut(**asdict(s)) for s in found]
 
 
 def patch_chat(db: Session, user_id: int, chat_id: int, data: ChatPatch) -> ChatOut | None:
@@ -334,6 +362,7 @@ def stream(
     llm_seq = 0
     tokens = [0, 0]
     finished: list[tuple[dict[str, Any], dict[str, Any], str, Any]] = []
+    law_calls: list[tuple[str, dict[str, Any], str]] = []
 
     def finalize() -> None:
         if state["done"] or not state["assistant_id"]:
@@ -383,14 +412,21 @@ def stream(
 
         with factory() as db:
             snapshot = build_snapshot(db, user_id, ctx.today)
-        registry = mcp.registry()  # may wait briefly for MCP servers that are still starting
+        # may wait briefly for MCP servers that are still starting
+        registry = mcp.registry() | KNOWLEDGE_TOOLS
+        with factory() as db:
+            law_up = knowledge.status(db).available
+        # Stocky is not offered a specialist whose knowledge base is missing (design D8).
+        coordinator_tools = {
+            n: t for n, t in specialists.TOOLS.items() if law_up or n != "ask_legal"
+        }
         taint = guard.Taint()
         taint.add_text(snapshot)
         with factory() as db:
             taint.email, taint.display_name = accounts.identity(db, user_id) or (None, None)
-        schemas = [t.schema() for t in specialists.TOOLS.values()]
+        schemas = [t.schema() for t in coordinator_tools.values()]
         messages = build_messages(
-            with_snapshot(COORDINATOR_PROMPT, snapshot),
+            with_snapshot(COORDINATOR_PROMPT + ("" if law_up else KNOWLEDGE_DOWN), snapshot),
             history,
             body.content,
             schemas,
@@ -399,7 +435,7 @@ def stream(
         events = loop.run(
             ctx,
             llm,
-            specialists.TOOLS,
+            coordinator_tools,
             messages,
             model=plan.model,
             think=plan.think,
@@ -459,6 +495,7 @@ def stream(
                         event,
                     )
                     finished.append((event.args, event.result, event.status, ctx.today))
+                    law_calls.append((event.name, event.result, event.status))
                     yield (
                         "tool_result",
                         {
@@ -490,6 +527,9 @@ def stream(
                 "usage": {"prompt_tokens": tokens[0], "completion_tokens": tokens[1]},
                 "sources": [
                     s.model_dump(mode="json") for s in _sources_out(sources.collect(finished))
+                ],
+                "legal_sources": [
+                    s.model_dump(mode="json") for s in _legal_out(legal_sources.collect(law_calls))
                 ],
             },
         )

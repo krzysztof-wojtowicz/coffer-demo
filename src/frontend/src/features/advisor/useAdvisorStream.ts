@@ -3,7 +3,7 @@ import { useCallback, useRef, useState } from 'react'
 import { pl } from '../../i18n/pl'
 import { apiFetch } from '../../lib/apiFetch'
 import { readSse } from '../../lib/sse'
-import { chatQuery, stopChat, type MessageStatus, type Source, type ToolCall } from './queries'
+import { chatQuery, stopChat, type MessageStatus, type LegalSource, type Source, type ToolCall } from './queries'
 
 export type LiveAnswer = {
   userText: string
@@ -12,6 +12,7 @@ export type LiveAnswer = {
   toolCalls: ToolCall[]
   status: MessageStatus
   sources: Source[]
+  legalSources: LegalSource[]
 }
 
 export type SendArgs = { chatId: number | null; content: string; model?: string; thinking?: boolean }
@@ -47,7 +48,7 @@ export function useAdvisorStream(onChat?: (chatId: number) => void) {
           setError(typeof body?.detail === 'string' ? body.detail : pl.common.genericError)
           return
         }
-        setLive({ userText: content, text: '', thinking: '', toolCalls: [], status: 'streaming', sources: [] })
+        setLive({ userText: content, text: '', thinking: '', toolCalls: [], status: 'streaming', sources: [], legalSources: [] })
         let finished = false
         for await (const { event, data } of readSse(res.body)) {
           const d = data as Data
@@ -68,7 +69,7 @@ export function useAdvisorStream(onChat?: (chatId: number) => void) {
             }))
           else if (event === 'done') {
             finished = true
-            patch(() => ({ status: d.status, sources: d.sources ?? [] }))
+            patch(() => ({ status: d.status, sources: d.sources ?? [], legalSources: d.legal_sources ?? [] }))
           } else if (event === 'error') {
             finished = true
             patch(() => ({ status: 'failed' }))

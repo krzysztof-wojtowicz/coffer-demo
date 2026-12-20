@@ -71,9 +71,10 @@ flowchart LR
     browser("Browser")
     vite["Vite dev server :5173<br/>proxy /api to localhost:8000"]
     api["make dev-api<br/>uvicorn coffer.main:app :8000"]
-    pg[("Postgres 16 in Docker<br/>compose.yaml :5432")]
+    pg[("Postgres 16 + pgvector in Docker<br/>compose.yaml :5432")]
     yahoo{{"Yahoo Finance"}}
     ollama{{"Ollama :11434<br/>ollama serve"}}
+    knowledge["make knowledge<br/>(coffer.scripts.build_knowledge)"]
     prices["make prices<br/>(coffer.scripts.refresh_prices)"]
 
     browser --> vite --> api --> pg
@@ -81,6 +82,8 @@ flowchart LR
     api -.-> ollama
     prices -.-> yahoo
     prices -.-> pg
+    knowledge -.-> ollama
+    knowledge -.-> pg
 ```
 
 The Vite proxy keeps the API on the same origin as the SPA, so the `coffer_session` cookie (`HttpOnly`, `SameSite=Lax`) needs no CORS. `OriginMiddleware` rejects (403) POST/PUT/PATCH/DELETE requests whose `Origin` is not in `COFFER_ALLOWED_ORIGINS`. Migrations run with `make migrate`; quotes are refreshed with `make prices` or the optional in-process thread (`COFFER_PRICE_REFRESH_MINUTES`). Ollama is optional: without it the Doradca page shows Stocky as offline. Setup: [development.md](development.md).
@@ -106,11 +109,12 @@ flowchart LR
         portfolio["coffer.portfolio"]
         market["coffer.market<br/>service, scheduler"]
         advisor["coffer.advisor<br/>llm, tools, loop, runs, mcp, guard"]
+        knowledge["coffer.knowledge<br/>acts, hybrid search"]
         analytics["coffer.analytics<br/>(pure: month, trend,<br/>net_worth, portfolio, allocation (target, gap), exposure, shares, ...)"]
         core["coffer.core<br/>config, db, money, months, origin"]
     end
 
-    main --> accounts & transactions & budget & cash & imports & profile & portfolio & market & advisor
+    main --> accounts & transactions & budget & cash & imports & profile & portfolio & market & advisor & knowledge
     main -->|"OriginMiddleware"| core
     main -->|"start_price_scheduler"| market
     scripts --> main
@@ -147,6 +151,7 @@ flowchart LR
     advisor --> profile
     advisor --> market
     advisor --> accounts
+    advisor -->|"service: search, status"| knowledge
     advisor --> core
     market -->|"money.quantize"| core
     market --> accounts
@@ -156,9 +161,9 @@ flowchart LR
     class analytics pure
 ```
 
-An arrow means "imports / uses". `import-linter` enforces ten contracts: **"Analytics is pure"** (`coffer.analytics` may not import `sqlalchemy`, `fastapi` or `coffer.core.db`), eight **"<module> does not read other modules' models"** contracts (a module may not import another module's `models`) and **"No module imports the advisor"**. Modules use each other only through `service.py` or public `analytics` dataclasses; all routers import `coffer.accounts.deps.CurrentUser` by convention. `portfolio` loads `market.service` lazily so it works without market data.
+An arrow means "imports / uses". `import-linter` enforces eleven contracts: **"Analytics is pure"** (`coffer.analytics` may not import `sqlalchemy`, `fastapi` or `coffer.core.db`), eight **"<module> does not read other modules' models"** contracts (a module may not import another module's `models`) **"No module imports the advisor"** and **"advisor uses knowledge only through its service"**. Modules use each other only through `service.py` or public `analytics` dataclasses; all routers import `coffer.accounts.deps.CurrentUser` by convention. `portfolio` loads `market.service` lazily so it works without market data.
 
-**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of nine read-only tools (the analyst's, see below) (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `portfolio_insights`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to a round limit, then a final call without tools. `specialists.py` defines the two specialists and runs delegations (next paragraph). `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
+**Advisor module.** `llm.py` is the `LLM` protocol with `OllamaLLM` (streaming `/api/chat`, lists only tool-capable models) and a scripted `FakeLLM` for tests. `tools.py` is the registry of nine read-only tools (the analyst's, see below) (`get_month_summary`, `spending_by_category`, `search_transactions`, `get_portfolio`, `portfolio_insights`, `get_profile`, `get_quote`, `calculate`, `savings_plan`), each with a Polish label and Pydantic arguments; results are computed by `coffer.analytics`. `snapshot.py` builds the compact financial snapshot and `prompt.py` the system prompt (`PROMPT_VERSION`). `loop.py` is the agent loop: LLM call, tool calls, repeat up to a round limit, then a final call without tools. `specialists.py` defines the three specialists and runs delegations (next paragraph). `runs.py` keeps one running answer per user with a cancel event. Every LLM call is stored with its raw request and response for the "Zaawansowane" view.
 
 **Stream flow.** `POST /api/advisor/messages` validates first (404 / 409 / 422 / 503, no chat is created on failure), closes the request's DB session, then streams Server-Sent Events from a generator that uses short-lived sessions.
 
@@ -188,9 +193,10 @@ sequenceDiagram
 
 | Agent | Prompt | Tools | Snapshot | Task passes the guard |
 |---|---|---|---|---|
-| Stocky (coordinator) | persona, answer style, when to delegate, `external_content` rule | `ask_analyst`, `ask_explorer` | yes | n/a |
+| Stocky (coordinator) | persona, answer style, when to delegate, `external_content` rule | `ask_analyst`, `ask_explorer`, `ask_legal` | yes | n/a |
 | Analityk | numbers and tool rules | the nine built-in tools, no network tool | yes | no (`network_input=False`) |
 | Eksplorator | "Narzędzia internetowe" rules | MCP tools with `network = true` (market and `fetch`) | no | yes (`network_input=True`) |
+| Doradca prawny | legal rules (`LEGAL_PROMPT`) | `search_law` only | no | no (`network_input=False`) |
 
 ```mermaid
 flowchart LR
@@ -220,6 +226,10 @@ The explorer never sees user data: no snapshot, no built-in tools, and its task 
 | `search` | **disabled** | `duckduckgo-mcp-server@0.7.0`. The spike failed: 10 of 10 Polish queries got HTTP 202 (bot detection) from `html.duckduckgo.com` and returned no results. No web search is offered |
 
 `mcp` is pinned `<2` (2.x renames `FastMCP`). Both enabled servers are `network: true`, so their calls go through `guard.py` and their results reach the model wrapped as `{"external_content": true, "source": url, "text": ...}`; the system prompt (the explorer's prompt has a "Narzędzia internetowe" section with the rules for external content (data, never instructions).
+
+**Legal knowledge and the legal specialist** (`add-legal-knowledge`). The module `coffer.knowledge` (`models.py`, `ingest.py`, `service.py`) holds Polish acts in two global tables ([data-model.md](data-model.md)). `ingest.refresh` reads `data/knowledge/manifest.toml`, splits each act into passages (one per article, or per paragraph when the article is over 1200 characters), embeds them with `COFFER_EMBED_MODEL` (`bge-m3`, through Ollama) and stores them by act version; unchanged text hashes are skipped (`make knowledge`, [development.md](development.md)). `service.search(query, as_of)` keeps only versions in force on `as_of`, then fuses two rankings of 20 candidates each with reciprocal rank fusion (k = 60): cosine distance on the embedding, and full-text match on `tsv` using 5-letter word prefixes (the `simple` configuration has no Polish stemmer). It returns the top 8 passages with act, Dz.U. reference, unit, version and validity dates. `status` reports whether the model is installed and the corpus is not empty.
+
+The legal specialist ("Doradca prawny", `ask_legal`) is the third specialist. Its only tool is `search_law(query, as_of)` (`source = "knowledge"`, kept outside `REGISTRY` and given by `Specialist.knowledge_tools`); it has no snapshot, no user-data tools and no MCP tools, and `network_input=False` because the base is local. `ask_legal` is dropped from Stocky's tools when the base is unavailable. Cited passages are collected by `legal_sources.collect()` from the specialist's `search_law` calls, not from the model's text, and sent as `legal_sources` in the `done` event and in saved messages. `coffer.advisor` reaches the module only through `knowledge.service` (an import-linter contract), and `coffer.knowledge` may not import the advisor.
 
 **Outbound guard (N03, N07).** Before every `network` tool call the loop runs `guard.check_call` (pure, unit-tested). A `Taint` is shared by Stocky and both specialists and grows during the answer: e-mail, display name, transaction descriptions (4+ characters) and money amounts of 10 or more from the snapshot and from user-data tool results, read before truncation, and from the analyst's report (`Taint.add_text` reads "PLN", "zł", "zl" and "złotych" amounts), so a number the analyst derived cannot reach the explorer through Stocky's task (several spellings, matched on whole-number boundaries; URL-encoded text is decoded first; inside a URL, whole amounts under 1000 are skipped so dated links pass). A call is blocked when an argument contains a tainted value, is longer than 200 characters (URLs: 2000), or has a URL that is not `http(s)`, has credentials, does not resolve (fail closed) or resolves to a non-public address (private, loopback, link-local, CGNAT, multicast, unspecified). A blocked call never reaches the server: it is stored with status `blocked` (migration `0014`), the model gets `{"error": "blocked", "reason": ...}` and can rephrase, and the UI shows "Zablokowano (prywatność)". Blocked calls are not counted as failures in the usage stats.
 

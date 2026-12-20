@@ -11,6 +11,7 @@ export type LlmCallRow = S['LlmCallOut']
 export type ChatAdvanced = S['AdvancedOut']
 export type AdvisorMessage = S['MessageOut']
 export type Source = S['SourceOut']
+export type LegalSource = S['LegalSourceOut']
 export type MessageStatus = string // complete | streaming | stopped | failed
 /** Saved calls (ToolCallOut) and live ones (status "running") share this shape in the UI. */
 export type ToolCall = {

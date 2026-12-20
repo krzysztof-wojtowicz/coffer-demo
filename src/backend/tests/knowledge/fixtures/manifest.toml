@@ -1,0 +1,43 @@
+[[acts]]
+key = "pit"
+title = "Ustawa o podatku dochodowym od osób fizycznych"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2025 poz. 163"
+version_date = 2025-02-13
+in_force_from = 2025-02-13
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20250000163"
+file = "acts/pit-2025-02-13.txt"
+
+[[acts]]
+key = "ike"
+title = "Ustawa o indywidualnych kontach emerytalnych (IKE i IKZE)"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2024 poz. 1"
+version_date = 2024-01-01
+in_force_from = 2024-01-01
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20240000001"
+file = "acts/ike.txt"
+
+[[acts]]
+key = "oki"
+title = "Ustawa o osobistych kontach inwestycyjnych"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2026 poz. 1098"
+version_date = 2026-11-01
+in_force_from = 2027-01-01
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20260001098"
+file = "acts/oki.txt"
+
+[[acts]]
+key = "ppk"
+title = "Ustawa o pracowniczych planach kapitałowych"
+
+[[acts.versions]]
+dz_u_ref = "Dz.U. 2024 poz. 2"
+version_date = 2024-01-01
+in_force_from = 2024-01-01
+source_url = "https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20240000002"
+file = "acts/ppk.txt"

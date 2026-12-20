@@ -16,6 +16,7 @@ dependencies = [
     "yfinance",
     "tzdata>=2026.6",
     "mcp<2",
+    "pgvector>=0.5.1",
 ]
 
 [dependency-groups]
@@ -132,7 +133,15 @@ source_modules = [
     "coffer.portfolio",
     "coffer.profile",
     "coffer.market",
+    "coffer.knowledge",
     "coffer.analytics",
     "coffer.core",
 ]
 forbidden_modules = ["coffer.advisor"]
+
+[[tool.importlinter.contracts]]
+name = "advisor uses knowledge only through its service"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = ["coffer.advisor"]
+forbidden_modules = ["coffer.knowledge.models", "coffer.knowledge.ingest"]

@@ -4,7 +4,7 @@
 
 Stockatoo is a personal-finance app. It gathers your transactions and investments in one place, and works out how much you have left each month. The app's interface is in Polish.
 
-> The AI assistant is **Stocky** ("Doradca" tab), a chat on a local LLM through Ollama (default model `qwen3:8b`). A coordinator delegates to two specialists: "Analityk" (your data, calculations) and "Eksplorator" (market data and web pages, never your data). Setup: [development.md](docs/development.md).
+> The AI assistant is **Stocky** ("Doradca" tab), a chat on a local LLM through Ollama (default model `qwen3:8b`). A coordinator delegates to three specialists: "Analityk" (your data, calculations), "Eksplorator" (market data and web pages, never your data) and "Doradca prawny" (Polish tax and account rules from a local act corpus; needs `make knowledge`). Setup: [development.md](docs/development.md).
 
 > Stockatoo currently runs **locally only** (no hosted version) while the project is being refactored. See [Running locally](#running-locally).
 

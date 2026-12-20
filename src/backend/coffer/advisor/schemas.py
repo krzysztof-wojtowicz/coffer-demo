@@ -1,5 +1,5 @@
 import datetime as dt
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -57,7 +57,10 @@ class McpServerOut(BaseModel):
 
 
 class SpecialistInfoOut(BaseModel):
+    name: str
     label: str
+    status: Literal["available", "unavailable"] = "available"
+    reason: str | None = None  # Polish explanation when unavailable
     tools: list[ToolInfoOut]
 
 
@@ -108,6 +111,14 @@ class SourceOut(BaseModel):
     fetched_at: dt.date
 
 
+class LegalSourceOut(BaseModel):
+    act: str
+    dz_u_ref: str
+    unit: str
+    version_date: dt.date
+    source_url: str
+
+
 class MessageOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -120,6 +131,7 @@ class MessageOut(BaseModel):
     created_at: dt.datetime
     tool_calls: list[ToolCallOut] = []
     sources: list[SourceOut] = []  # internet pages the answer used
+    legal_sources: list[LegalSourceOut] = []  # passages of the acts the answer cited
 
 
 class ChatDetailOut(ChatOut):
