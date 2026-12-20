@@ -477,6 +477,7 @@ export const pl = {
       'Jak mój portfel wypada względem mojego profilu?',
       'Na co wydaję najwięcej i jak to się zmienia?',
       'Ile muszę odkładać, żeby uzbierać 20 000 zł w 2 lata?',
+      'Czym różni się IKE od IKZE i OKI?',
     ],
     newChat: 'Nowy czat',
     chats: 'Czaty',
@@ -508,6 +509,8 @@ export const pl = {
     toolBlocked: 'Zablokowano (prywatność)',
     reason: 'Powód',
     sources: 'Źródła',
+    legalSources: 'Podstawa prawna',
+    legalDisclaimer: 'To nie jest porada prawna ani podatkowa.',
     capabilities: {
       button: 'Co potrafi Stocky?',
       builtin: 'Wbudowane',

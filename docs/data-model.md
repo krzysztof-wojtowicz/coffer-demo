@@ -29,7 +29,9 @@ Database: PostgreSQL 16 in Docker (`compose.yaml`). Only Alembic migrations crea
 
 | `0016_advisor_specialists` | nullable `specialist` (`varchar(32)`) and `parent_call_id` (`varchar(64)`) on `advisor_llm_calls` and `advisor_tool_calls` (`downgrade` drops them) |
 
-New revisions take the next free number from `0017`; `down_revision` is always the current head (`alembic heads`).
+| `0017_knowledge` | extension `vector`; `knowledge_documents`, `knowledge_passages` (module `knowledge`; `downgrade` drops both tables and the extension) |
+
+New revisions take the next free number from `0018`; `down_revision` is always the current head (`alembic heads`).
 
 ### 1.2 Table notes
 
@@ -76,6 +78,14 @@ What stays: every FK to `users` cascades (account deletion is one `DELETE`), all
 
 **Other planned changes:** `holdings.purchase_price` → `numeric(20,8)`; `transactions` index `(user_id, date, id)` replacing the two current ones; `import_drafts.id` → `uuid`; CHECKs listed in §1.3. Integer ids stay (`bigint` is not needed at this volume).
 
+### Knowledge tables (global)
+The only tables without `user_id`: they hold public law, never user data, so they are exempt from rule 6 and survive account deletion.
+
+| Table | Columns | Notes |
+|---|---|---|
+| `knowledge_documents` | `act_key`, `title`, `dz_u_ref`, `version_date`, `in_force_from`, `in_force_to` (null = current), `source_url`, `sha256`, `created_at` | one row per act version; unique `(act_key, version_date)`; `sha256` of the text file drives refresh |
+| `knowledge_passages` | `document_id` (FK, `ON DELETE CASCADE`), `ord`, `unit` ("art. 21 ust. 1"), `text`, `embedding vector(1024)`, `tsv` | `tsv` is a generated column `to_tsvector('simple', text)` with a GIN index (Postgres has no Polish dictionary); no vector index, since the corpus is small |
+
 ### Table ownership
 
 | Module | Tables | Read by (only through `service.py`) |
@@ -89,6 +99,7 @@ What stays: every FK to `users` cascades (account deletion is one `DELETE`), all
 | `cash` | `opening_balances` | `budget` |
 | `market` | `market_quotes`, `fx_daily_rates`, `fund_data_cache`, `company_country_cache` (+ planned `fx_rates`) | `portfolio`, `transactions` |
 | `advisor` | `advisor_chats`, `advisor_messages`, `advisor_llm_calls`, `advisor_tool_calls` | nobody |
+| `knowledge` | `knowledge_documents`, `knowledge_passages` (global, no `user_id`) | `advisor` (`search`, `status`) |
 | `analytics` | none (pure functions on dataclasses) | |
 
 Only the owning module changes its tables (migration + `models.py`). Cross-module FKs are allowed (e.g. `transactions.category_id → categories`), but a module never imports another module's models.

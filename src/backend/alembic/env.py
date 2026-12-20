@@ -4,6 +4,7 @@ import coffer.accounts.models
 import coffer.advisor.models
 import coffer.cash.models
 import coffer.imports.models
+import coffer.knowledge.models
 import coffer.market.models
 import coffer.portfolio.models
 import coffer.profile.models

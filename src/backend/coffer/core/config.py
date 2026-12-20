@@ -44,6 +44,8 @@ class Settings(BaseSettings):
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = "qwen3:8b"
     ollama_num_ctx: int = Field(default=16384, ge=2048)
+    # Embedding model of the legal knowledge base (1024 dimensions; see coffer.knowledge).
+    embed_model: str = "bge-m3"
     ollama_timeout_s: float = Field(default=120, gt=0)  # idle read timeout per LLM call
     advisor_max_tool_rounds: int = Field(default=6, ge=1)
     # MCP servers Stocky may use (JSON, see mcp_servers.json); a missing file means none.

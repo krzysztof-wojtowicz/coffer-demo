@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 
 from coffer.advisor import guard, loop
 from coffer.advisor.llm import LLM
-from coffer.advisor.prompt import ANALYST_PROMPT, EXPLORER_PROMPT, with_snapshot
+from coffer.advisor.prompt import ANALYST_PROMPT, EXPLORER_PROMPT, LEGAL_PROMPT, with_snapshot
 from coffer.advisor.tools import REGISTRY, Tool, ToolContext, ToolError, ToolOutcome
 
 MAX_DELEGATIONS = 3  # per answer
@@ -33,10 +33,13 @@ class Specialist:
     mcp_tools: bool  # gets the MCP (market and web) tools
     snapshot: bool  # whether it gets the user's financial snapshot
     network_input: bool  # whether the task goes through the outbound privacy guard
+    knowledge_tools: bool = False  # gets `search_law` (the legal knowledge base)
 
     def gets(self, tool: Tool) -> bool:
-        return (self.builtin_tools and tool.source == "builtin") or (
-            self.mcp_tools and tool.source.startswith("mcp:") and tool.network
+        return (
+            (self.builtin_tools and tool.source == "builtin")
+            or (self.mcp_tools and tool.source.startswith("mcp:") and tool.network)
+            or (self.knowledge_tools and tool.source == "knowledge")
         )
 
     @property
@@ -70,6 +73,19 @@ SPECIALISTS = {
             mcp_tools=True,
             snapshot=False,
             network_input=True,
+        ),
+        Specialist(
+            "legal",
+            "Doradca prawny",
+            "Doradca prawny szuka w ustawach…",
+            "Specjalista od przepisów: podatki (PIT, podatek Belki), IKE, IKZE, OKI, PPK. "
+            "Opisz pytanie prawne jednym samodzielnym zdaniem, bez kwot i danych użytkownika.",
+            LEGAL_PROMPT,
+            builtin_tools=False,
+            mcp_tools=False,
+            snapshot=False,
+            network_input=False,  # the knowledge base is local
+            knowledge_tools=True,
         ),
     )
 }

@@ -28,7 +28,11 @@ export function Capabilities({ status }: { status: AdvisorStatus }) {
             {(status.specialists ?? []).length > 0 ? (
               status.specialists.map((s) => (
                 <section key={s.label} data-testid="specialist">
-                  <h4 className="font-semibold">{s.label}</h4>
+                  <h4 className="flex items-center gap-2 font-semibold">
+                    {s.label}
+                    <span className={s.status === 'available' ? 'font-normal text-positive' : 'font-normal text-muted'}>{label[s.status] ?? s.status}</span>
+                  </h4>
+                  {s.status === 'unavailable' && s.reason && <p className="mt-1 text-muted">{s.reason}</p>}
                   <ul className="mt-1 list-disc pl-4 text-muted">
                     {s.tools.map((t) => (
                       <li key={t.name}>{t.label}</li>

@@ -24,7 +24,7 @@ On Linux use your package manager; on Windows use WSL2 with Docker integration a
 | 1 | `git clone <repo-url> coffer && cd coffer` | get the code |
 | 2 | `cp .env.example .env` | optional config; defaults work without it |
 | 3 | `make setup` | backend (`uv sync`) and frontend (`npm install`) dependencies |
-| 4 | `make db-up` | start Postgres in Docker and wait until ready |
+| 4 | `make db-up` | start Postgres (with pgvector) in Docker and wait until ready |
 | 5 | `make migrate` | create the schema and system categories (Alembic) |
 | 6 | `make seed` | demo account and 3 months of transactions (re-runnable) |
 | 7 | `make dev-api` | API on `http://localhost:8000` (terminal 1) |
@@ -48,6 +48,7 @@ Log in at <http://localhost:5173> with `demo@coffer.local` / `coffer-demo-2026`.
 | `COFFER_OLLAMA_MODEL` | `qwen3:8b` | default model for new chats |
 | `COFFER_OLLAMA_NUM_CTX` | `16384` | context window sent to Ollama (min 2048) |
 | `COFFER_OLLAMA_TIMEOUT_S` | `120` | idle read timeout per LLM call, in seconds |
+| `COFFER_EMBED_MODEL` | `bge-m3` | Ollama embedding model of the legal knowledge base (1024 dimensions, matching `vector(1024)`; another model needs a new migration and a rebuild) |
 | `COFFER_ADVISOR_MAX_TOOL_ROUNDS` | `6` | max LLM and tool rounds per answer |
 | `COFFER_MCP_CONFIG` | `src/backend/mcp_servers.json` | MCP servers of the advisor (see below) |
 
@@ -57,6 +58,24 @@ Optional: the app and tests run without it, but the "Doradca" chat needs it.
 2. `ollama pull qwen3:8b` (the default; `qwen3.5:9b` also works; any installed model that supports tool calling shows up in the model picker).
 3. Run `make migrate` so migrations `0013` and `0016` create the advisor tables and the specialist columns.
 4. Open "Doradca" in the app. If Ollama is down, the page shows "Stocky jest offline" and saved chats stay readable.
+
+### Legal knowledge base (`make knowledge`)
+Needed only by the "Doradca prawny" specialist; without it Stocky answers everything else as before.
+1. **Image switch (once).** Compose now uses `pgvector/pgvector:pg16` (Postgres with the `vector` extension). On an existing checkout run `make db-down && make db-up && make migrate`; the data volume carries over, and migration `0017` creates the extension and the tables.
+2. `ollama pull bge-m3` (the embedding model, `COFFER_EMBED_MODEL`).
+3. `make knowledge` reads `data/knowledge/manifest.toml`, splits each act by article (long articles by paragraph), embeds the passages through Ollama and prints one line per act. It is re-runnable: a version whose file text hash (SHA-256) is unchanged is skipped, and a new `[[acts.versions]]` entry only adds that version. A change to the splitting code does not change any hash, so to re-split delete the rows in `knowledge_documents` (passages cascade) and run `make knowledge` again.
+4. The panel "Co potrafi Stocky?" shows the specialist as unavailable with "Zainstaluj model `bge-m3`" or "Uruchom `make knowledge`" until steps 2 and 3 are done.
+
+Corpus (consolidated texts from ISAP, plain text in `data/knowledge/acts/`; one version per act, so far):
+
+| Act | Key | Dz.U. | Version date | In force from |
+|---|---|---|---|---|
+| PIT | `pit` | 2026 poz. 592 | 2026-04-30 | 2026-04-30 |
+| IKE and IKZE | `ike-ikze` | 2026 poz. 91 | 2026-01-28 | 2026-01-28 |
+| PPK | `ppk` | 2026 poz. 192 | 2026-02-19 | 2026-02-19 |
+| OKI (personal investment accounts) | `oki` | 2026 poz. 1098 | 2026-08-18 | 2027-01-01 |
+
+**Gaps.** A consolidated text covers only amendments published before its date. Later amendments are not in the corpus, for example the PIT changes that the OKI act makes from 2027-01-01. Each version is in force from its consolidated text's date (e.g. PIT from 2026-04-30), so a question about an earlier date ("PIT za 2025") finds no passage and Stocky says the knowledge base has no source; add the older consolidated text as its own version to cover it. Add a newer consolidated text as another `[[acts.versions]]` entry (the old version stays, with its end date set from the next one). Treasury bonds, crypto and a PIT-38 guide are not covered ([roadmap.md](roadmap.md)). Tests use a fake embedder and a small fixture corpus, never Ollama.
 
 All other advisor tests use a scripted fake LLM. The tests marked `ollama` do real round trips and are skipped when Ollama is unreachable; with delegation they are slow, so for a quick run use `make test-backend ARGS='-m "not ollama"'`. To run them: `COFFER_TEST_DB=coffer_test_advisor make test-backend ARGS="tests/advisor -m ollama"`.
 
@@ -74,6 +93,7 @@ Tests: the fake MCP server (`tests/advisor/fake_mcp_server.py`) runs over real s
 | Symptom | Fix |
 |---|---|
 | `make db-up` fails | start Docker Desktop and retry |
+| `make migrate` fails on `CREATE EXTENSION vector` | the old `postgres` image is still running: `make db-down && make db-up` |
 | "port is already allocated" | free the port (`lsof -i :5432`) or stop the other server |
 | clean database | `docker compose down -v`, then `make db-up && make migrate && make seed` |
 

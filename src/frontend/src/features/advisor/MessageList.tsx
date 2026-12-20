@@ -25,7 +25,7 @@ export function MessageList({ messages, live }: { messages: AdvisorMessage[]; li
         m.role === 'user' ? (
           <UserBubble key={m.id} text={m.content} />
         ) : (
-          <AssistantMessage key={m.id} text={m.content} thinking={m.thinking} toolCalls={m.tool_calls} status={m.status} sources={m.sources} />
+          <AssistantMessage key={m.id} text={m.content} thinking={m.thinking} toolCalls={m.tool_calls} status={m.status} sources={m.sources} legalSources={m.legal_sources} />
         ),
       )}
       {live && (
@@ -37,6 +37,7 @@ export function MessageList({ messages, live }: { messages: AdvisorMessage[]; li
             toolCalls={live.toolCalls}
             status={live.status}
             sources={live.sources}
+            legalSources={live.legalSources}
             working={live.status === 'streaming'}
           />
         </>

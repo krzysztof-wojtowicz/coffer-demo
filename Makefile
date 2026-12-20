@@ -1,7 +1,7 @@
 BACKEND = cd src/backend && uv run
 FRONTEND = cd src/frontend
 
-.PHONY: setup db-up db-down migrate dev-api dev-web test-backend lint check-web check-web-clean check openapi seed prices mcp-market openspec-skills
+.PHONY: setup db-up db-down migrate dev-api dev-web test-backend lint check-web check-web-clean check openapi seed prices knowledge mcp-market openspec-skills
 
 setup:
 	cd src/backend && uv sync
@@ -52,6 +52,9 @@ seed:
 
 prices:
 	$(BACKEND) python -m coffer.scripts.refresh_prices
+
+knowledge:
+	$(BACKEND) python -m coffer.scripts.build_knowledge
 
 # The market-data MCP server over stdio; inspect with: npx @modelcontextprotocol/inspector make mcp-market
 mcp-market:

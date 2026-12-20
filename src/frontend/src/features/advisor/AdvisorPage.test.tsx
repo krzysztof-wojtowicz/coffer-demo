@@ -924,3 +924,140 @@ describe('specialists (delegation)', () => {
     expect(screen.getByText('dostępny')).toBeTruthy()
   })
 })
+
+describe('legal knowledge (Podstawa prawna)', () => {
+  const legalSources = [
+    {
+      act: 'Ustawa o IKE i IKZE',
+      dz_u_ref: 'Dz.U. 2025 poz. 1',
+      unit: 'art. 30a ust. 1',
+      version_date: '2025-02-13',
+      source_url: 'https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20250000001',
+    },
+    {
+      act: 'Ustawa o IKE i IKZE',
+      dz_u_ref: 'Dz.U. 2025 poz. 1',
+      unit: 'art. 31',
+      version_date: '2025-02-13',
+      source_url: 'https://isap.sejm.gov.pl/isap.nsf/DocDetails.xsp?id=WDU20250000001',
+    },
+  ]
+  const DISCLAIMER = 'To nie jest porada prawna ani podatkowa.'
+  const legalStatus = (status: string, reason: string | null) => ({
+    ...online(),
+    specialists: [
+      { name: 'analyst', label: 'Analityk', status: 'available', reason: null, tools: [] },
+      { name: 'legal', label: 'Doradca prawny', status, reason, tools: [
+        { name: 'search_law', label: 'Szukanie w ustawach' },
+      ] },
+    ],
+  })
+
+  it('Cited passages listed: both units, version date, ISAP links and the disclaimer (saved chat)', async () => {
+    setup({
+      chat: detail(5, [
+        userMsg(1, 1, 'Ile mogę wpłacić na IKE?'),
+        botMsg(2, 2, 'Limit wynika z ustawy.', { legal_sources: legalSources }),
+      ]),
+    })
+    renderAt('/doradca/5')
+    const msg = await screen.findByTestId('assistant-message')
+    expect(await within(msg).findByText('Podstawa prawna')).toBeTruthy()
+    expect(msg.textContent).toContain('Ustawa o IKE i IKZE')
+    expect(msg.textContent).toContain('art. 30a ust. 1')
+    expect(msg.textContent).toContain('art. 31')
+    expect(msg.textContent).toMatch(/13\.02\.2025|2025-02-13|13 lut/)
+    const hrefs = within(msg).getAllByRole('link').map((l) => l.getAttribute('href'))
+    expect(hrefs).toEqual(legalSources.map((s) => s.source_url))
+    expect(screen.getByText(DISCLAIMER)).toBeTruthy()
+  })
+
+  it('streamed legal_sources from the done event show the block and the disclaimer', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 7, title: 'IKE' }],
+        ['user_message', { id: 1 }],
+        ['text', { delta: 'Limit wynika z ustawy.' }],
+        ['done', { message_id: 2, status: 'complete', usage: {}, sources: [], legal_sources: legalSources }],
+      ])
+    h.routes['GET /api/advisor/chats/7'] = () =>
+      json(detail(7, [userMsg(1, 1, 'IKE'), botMsg(2, 2, 'Limit wynika z ustawy.', { legal_sources: legalSources })]))
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'IKE{Enter}')
+    expect(await screen.findByText('Podstawa prawna')).toBeTruthy()
+    expect(screen.getByTestId('assistant-message').textContent).toContain('art. 31')
+    expect(screen.getByText(DISCLAIMER)).toBeTruthy()
+  })
+
+  it('No knowledge base used: no "Podstawa prawna" and no disclaimer', async () => {
+    setup({
+      chat: detail(5, [
+        userMsg(1, 1, 'x'),
+        botMsg(2, 2, 'Wydałeś 390,42 zł.', { tool_calls: [savedCall()], legal_sources: [] }),
+      ]),
+    })
+    renderAt('/doradca/5')
+    const msg = await screen.findByTestId('assistant-message')
+    expect(msg.textContent).toContain('Wydałeś')
+    expect(screen.queryByText('Podstawa prawna')).toBeNull()
+    expect(screen.queryByText(DISCLAIMER)).toBeNull()
+  })
+
+  it('an old message without the legal_sources field shows no block', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'Odpowiedź.')]) })
+    renderAt('/doradca/5')
+    await screen.findByTestId('assistant-message')
+    expect(screen.queryByText('Podstawa prawna')).toBeNull()
+    expect(screen.queryByText(DISCLAIMER)).toBeNull()
+  })
+
+  it('Embedding model missing: the panel shows the legal advisor as niedostępny with the reason', async () => {
+    setup({ status: legalStatus('unavailable', 'Zainstaluj model `bge-m3`') })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const sections = await screen.findAllByTestId('specialist')
+    const legal = sections.find((s) => s.textContent?.includes('Doradca prawny'))!
+    expect(legal.textContent).toContain('niedostępny')
+    expect(legal.textContent).toContain('Zainstaluj model `bge-m3`')
+    expect(legal.textContent).toContain('Szukanie w ustawach')
+  })
+
+  it('Empty knowledge base: the panel shows "Uruchom `make knowledge`"', async () => {
+    setup({ status: legalStatus('unavailable', 'Uruchom `make knowledge`') })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const sections = await screen.findAllByTestId('specialist')
+    const legal = sections.find((s) => s.textContent?.includes('Doradca prawny'))!
+    expect(legal.textContent).toContain('niedostępny')
+    expect(legal.textContent).toContain('Uruchom `make knowledge`')
+  })
+
+  it('an available legal advisor shows "dostępny" and no reason', async () => {
+    setup({ status: legalStatus('available', null) })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const sections = await screen.findAllByTestId('specialist')
+    const legal = sections.find((s) => s.textContent?.includes('Doradca prawny'))!
+    expect(legal.textContent).toContain('dostępny')
+    expect(legal.textContent).not.toContain('niedostępny')
+  })
+
+  it('the IKE/IKZE/OKI preset is offered and sends itself', async () => {
+    setup()
+    h.routes['POST /api/advisor/messages'] = () =>
+      streamResponse([
+        ['chat', { chat_id: 7, title: 'IKE' }],
+        ['user_message', { id: 1 }],
+        ['text', { delta: 'Różnice.' }],
+        ['done', { message_id: 2, status: 'complete', usage: {} }],
+      ])
+    h.routes['GET /api/advisor/chats/7'] = () =>
+      json(detail(7, [userMsg(1, 1, 'Czym różni się IKE od IKZE i OKI?'), botMsg(2, 2, 'Różnice.')]))
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Czym różni się IKE od IKZE i OKI?' }))
+    await waitFor(() => expect(screen.getByTestId('where').textContent).toBe('/doradca/7'))
+    const post = h.calls.find((c) => c.method === 'POST' && c.path === '/api/advisor/messages')!
+    expect(post.body).toMatchObject({ chat_id: null, content: 'Czym różni się IKE od IKZE i OKI?' })
+  })
+})

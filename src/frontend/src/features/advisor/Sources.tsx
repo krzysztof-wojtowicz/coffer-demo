@@ -1,5 +1,5 @@
 import { pl } from '../../i18n/pl'
-import type { Source } from './queries'
+import type { LegalSource, Source } from './queries'
 
 const host = (url: string) => {
   try {
@@ -25,6 +25,27 @@ export function Sources({ sources }: { sources: Source[] }) {
           </li>
         ))}
       </ul>
+    </div>
+  )
+}
+
+/** Statutes the legal answer relied on, with the disclaimer; links go to the ISAP text. */
+export function LegalSources({ sources }: { sources: LegalSource[] }) {
+  if (sources.length === 0) return null
+  return (
+    <div data-testid="legal-sources" className="border-t border-border pt-2 text-xs">
+      <p className="font-medium text-muted">{pl.advisor.legalSources}</p>
+      <ul className="mt-1 space-y-0.5">
+        {sources.map((s) => (
+          <li key={`${s.act}|${s.unit}|${s.version_date}`}>
+            <a href={s.source_url} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
+              {s.act}, {s.unit}
+            </a>{' '}
+            <span className="text-muted">· {s.dz_u_ref} · {new Date(s.version_date).toLocaleDateString('pl-PL')}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-muted">{pl.advisor.legalDisclaimer}</p>
     </div>
   )
 }

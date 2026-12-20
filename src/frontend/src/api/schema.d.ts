@@ -935,6 +935,22 @@ export interface components {
             /** Error */
             error: string | null;
         };
+        /** LegalSourceOut */
+        LegalSourceOut: {
+            /** Act */
+            act: string;
+            /** Dz U Ref */
+            dz_u_ref: string;
+            /** Unit */
+            unit: string;
+            /**
+             * Version Date
+             * Format: date
+             */
+            version_date: string;
+            /** Source Url */
+            source_url: string;
+        };
         /** LlmCallOut */
         LlmCallOut: {
             /** Id */
@@ -1064,6 +1080,11 @@ export interface components {
              * @default []
              */
             sources: components["schemas"]["SourceOut"][];
+            /**
+             * Legal Sources
+             * @default []
+             */
+            legal_sources: components["schemas"]["LegalSourceOut"][];
         };
         /** ModelOut */
         ModelOut: {
@@ -1367,8 +1388,18 @@ export interface components {
         };
         /** SpecialistInfoOut */
         SpecialistInfoOut: {
+            /** Name */
+            name: string;
             /** Label */
             label: string;
+            /**
+             * Status
+             * @default available
+             * @enum {string}
+             */
+            status: "available" | "unavailable";
+            /** Reason */
+            reason?: string | null;
             /** Tools */
             tools: components["schemas"]["ToolInfoOut"][];
         };

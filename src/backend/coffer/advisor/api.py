@@ -41,8 +41,8 @@ def _release_unstarted(started: threading.Event, user_id: int, handle: runs.RunH
 
 
 @router.get("/status", response_model=StatusOut)
-def get_status(user: CurrentUser, llm: LlmDep) -> StatusOut:
-    return service.status(llm)
+def get_status(user: CurrentUser, llm: LlmDep, db: DbSession) -> StatusOut:
+    return service.status(llm, db)
 
 
 @router.get("/chats", response_model=list[ChatOut])
