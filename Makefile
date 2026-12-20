@@ -1,13 +1,14 @@
 BACKEND = cd src/backend && uv run
 FRONTEND = cd src/frontend
 
-.PHONY: setup db-up db-down migrate dev-api dev-web test-backend lint check-web check-web-clean check openapi seed prices knowledge mcp-market openspec-skills
+.PHONY: setup db-up db-down migrate dev-api dev-web test-backend lint check-web check-web-clean check openapi seed prices knowledge sandbox-image mcp-market openspec-skills
 
 setup:
 	cd src/backend && uv sync
 	# pre-fetch the pinned MCP servers so the first answer does not wait for a download
 	uvx mcp-server-fetch@2026.12.11 --help > /dev/null || echo "warning: could not pre-fetch MCP servers (offline?)"
 	cd src/frontend && npm install
+	$(MAKE) sandbox-image || echo "warning: sandbox image not built (is Docker running? charts stay off)"
 
 db-up:
 	docker compose up -d --wait db
@@ -52,6 +53,9 @@ seed:
 
 prices:
 	$(BACKEND) python -m coffer.scripts.refresh_prices
+
+sandbox-image:
+	$(BACKEND) python -m coffer.scripts.sandbox_image
 
 knowledge:
 	$(BACKEND) python -m coffer.scripts.build_knowledge

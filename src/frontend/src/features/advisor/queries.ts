@@ -26,6 +26,7 @@ export type ToolCall = {
   text_offset: number
   specialist?: string | null
   parent_call_id?: string | null
+  chart_id?: number | null
 }
 
 /** Top-level calls plus the nested ones keyed by their delegation; old chats have no parents and stay flat. */

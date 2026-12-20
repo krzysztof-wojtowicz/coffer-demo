@@ -35,7 +35,15 @@ export function Capabilities({ status }: { status: AdvisorStatus }) {
                   {s.status === 'unavailable' && s.reason && <p className="mt-1 text-muted">{s.reason}</p>}
                   <ul className="mt-1 list-disc pl-4 text-muted">
                     {s.tools.map((t) => (
-                      <li key={t.name}>{t.label}</li>
+                      <li key={t.name}>
+                        {t.label}
+                        {t.status === 'unavailable' && (
+                          <span className="ml-1">
+                            ({c.unavailable}
+                            {t.reason ? `: ${t.reason}` : ''})
+                          </span>
+                        )}
+                      </li>
                     ))}
                   </ul>
                 </section>

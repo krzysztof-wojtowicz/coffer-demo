@@ -8,6 +8,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -124,4 +125,18 @@ class ToolCall(Base):
     text_offset: Mapped[int] = mapped_column(Integer, server_default="0")
     specialist: Mapped[str | None] = mapped_column(String(32))
     parent_call_id: Mapped[str | None] = mapped_column(String(64))
+    created_at: Mapped[dt.datetime] = _now()
+
+
+class Chart(Base):
+    """A PNG drawn by `run_python`; it lives and dies with its tool call."""
+
+    __tablename__ = "advisor_charts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = _user_fk()
+    tool_call_id: Mapped[int] = mapped_column(
+        ForeignKey("advisor_tool_calls.id", ondelete="CASCADE"), unique=True
+    )
+    png: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[dt.datetime] = _now()

@@ -3,6 +3,7 @@ import remarkGfm from 'remark-gfm'
 import { StockyAvatar } from '../../components/Logo'
 import { pl } from '../../i18n/pl'
 import { ThinkingBlock } from './ThinkingBlock'
+import { ChartBlock } from './ChartBlock'
 import { ToolCallRow } from './ToolCallRow'
 import { LegalSources, Sources } from './Sources'
 import { groupByParent, type MessageStatus, type LegalSource, type Source, type ToolCall } from './queries'
@@ -68,6 +69,11 @@ export function AssistantMessage({
             </div>
           ),
         )}
+        {toolCalls
+          .filter((c) => c.chart_id != null)
+          .map((c) => (
+            <ChartBlock key={c.call_id} call={c} />
+          ))}
         <Sources sources={sources} />
         <LegalSources sources={legalSources} />
         {status === 'stopped' && <p className="text-xs text-muted">{pl.advisor.stopped}</p>}

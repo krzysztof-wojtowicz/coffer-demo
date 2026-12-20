@@ -45,6 +45,20 @@ def get_status(user: CurrentUser, llm: LlmDep, db: DbSession) -> StatusOut:
     return service.status(llm, db)
 
 
+@router.get(
+    "/charts/{chart_id}", response_class=Response, responses={200: {"content": {"image/png": {}}}}
+)
+def get_chart(chart_id: int, user: CurrentUser, db: DbSession) -> Response:
+    png = service.chart_png(db, user.id, chart_id)
+    if png is None:
+        raise _not_found()
+    return Response(
+        png,
+        media_type="image/png",
+        headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @router.get("/chats", response_model=list[ChatOut])
 def list_chats(user: CurrentUser, db: DbSession) -> list[ChatOut]:
     return service.list_chats(db, user.id)

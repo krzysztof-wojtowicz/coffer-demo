@@ -6,6 +6,7 @@ What's left. Planned work with a spec lives in [`openspec/changes/`](../openspec
 | Change | Summary |
 |---|---|
 | `add-advisor-chat` | Done (archived 2026-11-30). "Doradca" tab: chat with Stocky on a local LLM (Ollama), read-only data tools shown in the chat, saved chats, "Zaawansowane" view with raw LLM exchanges, preset questions (F31–F33, F36–F38, N03, N08) |
+| `add-analyst-sandbox` | Done. The analyst draws charts by running Python in a Docker sandbox (no network, read-only, hard limits); PNGs stored in `advisor_charts` (N08, threat model D9) |
 | `add-advisor-mcp` | Done (archived 2026-12-18). MCP client, our own `stockatoo-market` MCP server, web page reading, sources under answers, privacy guard for outbound tool arguments (F34, F35, N07). Web search is disabled (see the backlog) |
 
 ## Parked changes

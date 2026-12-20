@@ -14,7 +14,13 @@ from pydantic import BaseModel, Field
 
 from coffer.advisor import guard, loop
 from coffer.advisor.llm import LLM
-from coffer.advisor.prompt import ANALYST_PROMPT, EXPLORER_PROMPT, LEGAL_PROMPT, with_snapshot
+from coffer.advisor.prompt import (
+    ANALYST_PROMPT,
+    CHARTS_DOWN,
+    EXPLORER_PROMPT,
+    LEGAL_PROMPT,
+    with_snapshot,
+)
 from coffer.advisor.tools import REGISTRY, Tool, ToolContext, ToolError, ToolOutcome
 
 MAX_DELEGATIONS = 3  # per answer
@@ -34,12 +40,14 @@ class Specialist:
     snapshot: bool  # whether it gets the user's financial snapshot
     network_input: bool  # whether the task goes through the outbound privacy guard
     knowledge_tools: bool = False  # gets `search_law` (the legal knowledge base)
+    sandbox_tools: bool = False  # gets `run_python` (charts from code)
 
     def gets(self, tool: Tool) -> bool:
         return (
             (self.builtin_tools and tool.source == "builtin")
             or (self.mcp_tools and tool.source.startswith("mcp:") and tool.network)
             or (self.knowledge_tools and tool.source == "knowledge")
+            or (self.sandbox_tools and tool.source == "sandbox")
         )
 
     @property
@@ -61,6 +69,7 @@ SPECIALISTS = {
             mcp_tools=False,
             snapshot=True,
             network_input=False,
+            sandbox_tools=True,
         ),
         Specialist(
             "explorer",
@@ -145,6 +154,8 @@ def make_delegate(
         spec = SPECIALISTS[name]
         started = time.monotonic()
         system = with_snapshot(spec.prompt, snapshot) if spec.snapshot else spec.prompt
+        if spec.sandbox_tools and not any(t.source == "sandbox" for t in registry.values()):
+            system += CHARTS_DOWN
         messages = [{"role": "system", "content": system}, {"role": "user", "content": task}]
         tools = {n: t for n, t in registry.items() if spec.gets(t)}
         report, end = "", loop.Finished("failed")

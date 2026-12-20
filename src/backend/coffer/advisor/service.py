@@ -7,9 +7,9 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from coffer.accounts import service as accounts
-from coffer.advisor import guard, legal_sources, loop, mcp, runs, sources, specialists
+from coffer.advisor import guard, legal_sources, loop, mcp, runs, sandbox, sources, specialists
 from coffer.advisor.llm import LLM, LLMUnavailable, ModelInfo
-from coffer.advisor.models import Chat, LlmCall, Message, ToolCall
+from coffer.advisor.models import Chart, Chat, LlmCall, Message, ToolCall
 from coffer.advisor.prompt import (
     COORDINATOR_PROMPT,
     KNOWLEDGE_DOWN,
@@ -36,7 +36,7 @@ from coffer.advisor.schemas import (
     UsageOut,
 )
 from coffer.advisor.snapshot import build as build_snapshot
-from coffer.advisor.tools import KNOWLEDGE_TOOLS, REGISTRY, ToolContext
+from coffer.advisor.tools import KNOWLEDGE_TOOLS, REGISTRY, SANDBOX_TOOLS, ToolContext
 from coffer.analytics.usage import LlmCallUsage, ToolCallUsage, chat_usage
 from coffer.core.clock import today
 from coffer.core.config import get_settings
@@ -86,6 +86,7 @@ def status(llm: LLM, db: Session) -> StatusOut:
     hub = mcp.current_hub()
     servers = hub.status() if hub else []
     law = knowledge.status(db)
+    box = sandbox.status()
     tools = {
         "mcp_servers": [
             McpServerOut(
@@ -111,6 +112,16 @@ def status(llm: LLM, db: Session) -> StatusOut:
                     *(
                         ToolInfoOut(name=t.name, label=t.label_pl)
                         for t in KNOWLEDGE_TOOLS.values()
+                        if sp.gets(t)
+                    ),
+                    *(
+                        ToolInfoOut(
+                            name=t.name,
+                            label=t.label_pl,
+                            status="available" if box.available else "unavailable",
+                            reason=box.reason,
+                        )
+                        for t in SANDBOX_TOOLS.values()
                         if sp.gets(t)
                     ),
                     *(
@@ -153,9 +164,12 @@ def _chat_out(chat: Chat) -> ChatOut:
     return out
 
 
-def _tool_call_out(row: ToolCall) -> ToolCallOut:
+def _tool_call_out(row: ToolCall, charts: dict[int, int]) -> ToolCallOut:
     tool = (
-        REGISTRY.get(row.name) or KNOWLEDGE_TOOLS.get(row.name) or specialists.TOOLS.get(row.name)
+        REGISTRY.get(row.name)
+        or KNOWLEDGE_TOOLS.get(row.name)
+        or SANDBOX_TOOLS.get(row.name)
+        or specialists.TOOLS.get(row.name)
     )
     label = tool.label_pl if tool else mcp.label_for(row.name) or row.name
     return ToolCallOut(
@@ -173,6 +187,7 @@ def _tool_call_out(row: ToolCall) -> ToolCallOut:
         text_offset=row.text_offset,
         specialist=row.specialist,
         parent_call_id=row.parent_call_id,
+        chart_id=charts.get(row.id),
         created_at=row.created_at,
     )
 
@@ -180,6 +195,20 @@ def _tool_call_out(row: ToolCall) -> ToolCallOut:
 def _delegated_to(tool_name: str) -> str | None:
     tool = specialists.TOOLS.get(tool_name)
     return tool.specialist if tool else None
+
+
+def _chart_ids(db: Session, chat_id: int) -> dict[int, int]:
+    """Tool call id -> chart id for the chat (no PNG bytes are loaded)."""
+    rows = db.execute(
+        select(Chart.tool_call_id, Chart.id)
+        .join(ToolCall, ToolCall.id == Chart.tool_call_id)
+        .where(ToolCall.chat_id == chat_id)
+    )
+    return {t: c for t, c in rows}
+
+
+def chart_png(db: Session, user_id: int, chart_id: int) -> bytes | None:
+    return db.scalar(select(Chart.png).where(Chart.id == chart_id, Chart.user_id == user_id))
 
 
 def _tool_calls(db: Session, chat_id: int) -> list[ToolCall]:
@@ -197,8 +226,9 @@ def get_chat(db: Session, user_id: int, chat_id: int) -> ChatDetailOut | None:
     if chat is None:
         return None
     by_message: dict[int, list[ToolCallOut]] = {}
+    charts = _chart_ids(db, chat_id)
     for row in _tool_calls(db, chat_id):
-        by_message.setdefault(row.message_id, []).append(_tool_call_out(row))
+        by_message.setdefault(row.message_id, []).append(_tool_call_out(row, charts))
     messages = db.scalars(select(Message).where(Message.chat_id == chat_id).order_by(Message.seq))
     return ChatDetailOut(
         **_chat_out(chat).model_dump(),
@@ -266,6 +296,7 @@ def advanced(db: Session, user_id: int, chat_id: int) -> AdvancedOut | None:
         return None
     calls = list(db.scalars(select(LlmCall).where(LlmCall.chat_id == chat_id).order_by(LlmCall.id)))
     tools = _tool_calls(db, chat_id)
+    charts = _chart_ids(db, chat_id)
     usage = chat_usage(
         [
             LlmCallUsage(
@@ -284,7 +315,7 @@ def advanced(db: Session, user_id: int, chat_id: int) -> AdvancedOut | None:
     return AdvancedOut(
         usage=UsageOut(**asdict(usage)),
         llm_calls=[LlmCallOut.model_validate(c) for c in calls],
-        tool_calls=[_tool_call_out(t) for t in tools],
+        tool_calls=[_tool_call_out(t, charts) for t in tools],
     )
 
 
@@ -414,6 +445,8 @@ def stream(
             snapshot = build_snapshot(db, user_id, ctx.today)
         # may wait briefly for MCP servers that are still starting
         registry = mcp.registry() | KNOWLEDGE_TOOLS
+        if sandbox.status().available:
+            registry |= SANDBOX_TOOLS
         with factory() as db:
             law_up = knowledge.status(db).available
         # Stocky is not offered a specialist whose knowledge base is missing (design D8).
@@ -486,7 +519,7 @@ def stream(
                     tokens[0] += event.stats.prompt_tokens
                     tokens[1] += event.stats.completion_tokens
                 case loop.ToolFinished():
-                    _save_tool_call(
+                    chart_id = _save_tool_call(
                         factory,
                         user_id,
                         state,
@@ -505,6 +538,7 @@ def stream(
                             "result": event.result,
                             "specialist": event.specialist,
                             "parent_call_id": event.parent_call_id,
+                            "chart_id": chart_id,
                         },
                     )
                 case loop.Finished():
@@ -579,24 +613,30 @@ def _save_tool_call(
     llm_call_id: int,
     offset: int,
     e: loop.ToolFinished,
-) -> None:
+) -> int | None:
+    """Stores the call (and its chart in the same transaction); returns the chart id."""
     with factory() as db:
-        db.add(
-            ToolCall(
-                user_id=user_id,
-                chat_id=state["chat_id"],
-                message_id=state["assistant_id"],
-                llm_call_id=llm_call_id,
-                call_id=clean(e.call_id)[:64],
-                name=clean(e.name)[:100],
-                source=e.source,
-                args=clean(e.args),
-                result=clean(e.result),
-                status=e.status,
-                duration_ms=e.duration_ms,
-                text_offset=offset,
-                specialist=e.specialist,
-                parent_call_id=e.parent_call_id,
-            )
+        row = ToolCall(
+            user_id=user_id,
+            chat_id=state["chat_id"],
+            message_id=state["assistant_id"],
+            llm_call_id=llm_call_id,
+            call_id=clean(e.call_id)[:64],
+            name=clean(e.name)[:100],
+            source=e.source,
+            args=clean(e.args),
+            result=clean(e.result),
+            status=e.status,
+            duration_ms=e.duration_ms,
+            text_offset=offset,
+            specialist=e.specialist,
+            parent_call_id=e.parent_call_id,
         )
+        db.add(row)
+        chart = None
+        if e.png:
+            db.flush()
+            chart = Chart(user_id=user_id, tool_call_id=row.id, png=e.png)
+            db.add(chart)
         db.commit()
+        return chart.id if chart else None

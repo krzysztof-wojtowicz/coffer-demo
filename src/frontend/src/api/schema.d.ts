@@ -421,6 +421,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/advisor/charts/{chart_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Chart */
+        get: operations["get_chart_api_advisor_charts__chart_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/advisor/chats": {
         parameters: {
             query?: never;
@@ -1489,6 +1506,8 @@ export interface components {
             specialist: string | null;
             /** Parent Call Id */
             parent_call_id: string | null;
+            /** Chart Id */
+            chart_id?: number | null;
             /**
              * Created At
              * Format: date-time
@@ -1501,6 +1520,10 @@ export interface components {
             name: string;
             /** Label */
             label: string;
+            /** Status */
+            status?: ("available" | "unavailable") | null;
+            /** Reason */
+            reason?: string | null;
         };
         /** ToolStatOut */
         ToolStatOut: {
@@ -2584,6 +2607,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StatusOut"];
+                };
+            };
+        };
+    };
+    get_chart_api_advisor_charts__chart_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                chart_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/png": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

@@ -139,6 +139,15 @@ class TxRow:
     category_name: str
 
 
+@dataclass(frozen=True)
+class TxExport:
+    date: dt.date
+    amount: Decimal
+    category_name: str
+    in_budget: bool
+    description: str
+
+
 def search(
     db: Session,
     user_id: int,
@@ -164,6 +173,23 @@ def search(
         stmt = stmt.where(Transaction.date <= date_to)
     stmt = stmt.order_by(Transaction.date.desc(), Transaction.id.desc()).limit(min(limit, 50))
     return [TxRow(*row) for row in db.execute(stmt)]
+
+
+def export_rows(db: Session, user_id: int, start: dt.date, end: dt.date) -> list[TxExport]:
+    """The user's transactions in [start, end), oldest first, for the advisor's chart sandbox."""
+    stmt = (
+        select(
+            Transaction.date,
+            Transaction.amount,
+            Category.name,
+            Category.in_budget,
+            Transaction.description,
+        )
+        .join(Category, Category.id == Transaction.category_id)
+        .where(Transaction.user_id == user_id, Transaction.date >= start, Transaction.date < end)
+        .order_by(Transaction.date, Transaction.id)
+    )
+    return [TxExport(*row) for row in db.execute(stmt)]
 
 
 def normalize_description(description: str) -> str:

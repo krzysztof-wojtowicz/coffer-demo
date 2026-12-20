@@ -64,7 +64,7 @@ export function useAdvisorStream(onChat?: (chatId: number) => void) {
           else if (event === 'tool_result')
             patch((a) => ({
               toolCalls: a.toolCalls.map((t) =>
-                t.call_id === d.call_id ? { ...t, status: d.status, duration_ms: d.duration_ms, result: d.result } : t,
+                t.call_id === d.call_id ? { ...t, status: d.status, duration_ms: d.duration_ms, result: d.result, chart_id: d.chart_id } : t,
               ),
             }))
           else if (event === 'done') {

@@ -239,9 +239,27 @@ The legal specialist ("Doradca prawny", `ask_legal`) is the third specialist. It
 - **Paraphrased leaks:** "a user with a high risk tolerance" passes; only literal leaks are caught. Everything stays visible in the chat and the "Zaawansowane" view.
 - Follow-up for the first two: our own fetch tool that connects to the checked address and checks each redirect.
 
+**Analyst sandbox** (`add-analyst-sandbox`, `advisor/sandbox.py`, `src/sandbox/`). The analyst alone gets `run_python(code)` (`source = "sandbox"`, kept outside `REGISTRY`, given by `Specialist.sandbox_tools`) to draw a chart the user asked for. The program runs in a throwaway Docker container, started with an argument list (never a shell):
+
+| Flag | Effect |
+|---|---|
+| `--network none` | no network |
+| `--read-only`, `--tmpfs /tmp:size=64m` | read-only file system, 64 MB scratch |
+| `--memory 512m --memory-swap 512m`, `--cpus 1`, `--pids-limit 64` | hard memory, CPU and process limits |
+| `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges` | unprivileged, no capabilities |
+| 20 s alarm in `runner.py`, 25 s outer timeout then `docker kill` | time limit ("Przekroczono limit czasu"; exit 137 gives "Przekroczono limit pamięci") |
+
+The image `stockatoo-sandbox:<tag>` (python 3.12-slim, pandas, numpy, matplotlib, DejaVu; the `stocky` helpers) is built by `make sandbox-image`. The tag is 12 hex of a hash of `src/sandbox`, so the API and the build agree and a change rebuilds it.
+
+**Data contract.** Stdin is JSON `{code, data}`; `data` holds only the current user's transactions of the last 36 months (date, amount as string, category, in_budget, description), the last 24 monthly summaries, and holdings with cached prices and FX (`cached_only=True`). No ids, e-mail or name. Stdout is JSON `{png_b64, text, error}`: `text` at most 2000 characters, `error` the last 15 traceback lines, PNG at most 1 MB. The model gets `{text, error, chart}` and never the PNG; the bytes travel beside the result (`ToolOutcome.png`) and are stored in `advisor_charts`. `GET /api/advisor/charts/{id}` serves them to their owner (404 otherwise).
+
+**Availability.** `sandbox.status()` runs `docker image inspect` (2 s timeout, cached 60 s). Reasons: "Uruchom Dockera" or "Zbuduj obraz: `make sandbox-image`". When unavailable, `run_python` is left out for that answer and shown with its reason in the "Co potrafi Stocky?" panel (N08).
+
+**Threat model (D9).** The analyst never reads web content, but the coordinator's task text could carry text the explorer brought in, so the code may be attacker-influenced. The sandbox has no network and no secrets, and the data it gets is the same user's, so the worst case is a wrong or useless chart or a run killed by the limits. Floats are used for drawing only: amounts in the answer text come from the data tools (`coffer.analytics`).
+
 **Sources.** `sources.py` builds the "Źródła" list of an answer from its internet tool calls, never from the model's text: pages the model fetched, or else the URLs the tools returned (news items, `source_url`), each with a date. They are derived when a message is loaded and sent in the `done` event as `sources`. `GET /api/advisor/status` also lists `mcp_servers` and `builtin_tools` ("Co potrafi Stocky?"), and the advanced view has `usage.servers` (calls, failed, blocked per server).
 
-Endpoints under `/api/advisor`: `status`, `chats` (list, get, patch, delete), `chats/{id}/stop`, `chats/{id}/advanced`, `messages`. Stopped or broken answers are kept with status `stopped` / `failed`; on startup, `streaming` messages are marked `failed`.
+Endpoints under `/api/advisor`: `status`, `chats` (list, get, patch, delete), `chats/{id}/stop`, `chats/{id}/advanced`, `messages`, `charts/{id}` (PNG). Stopped or broken answers are kept with status `stopped` / `failed`; on startup, `streaming` messages are marked `failed`.
 
 **Portfolio insights** (`add-portfolio-insights`, F24, F31). The "Analiza portfela" section of the Portfolio page is one call, `GET /api/portfolio/insights` (`CurrentUser`, filtered by `user_id`), served by `portfolio.service.insights(db, user_id, cached_only)`.
 - `analytics.exposure` (pure, `Decimal`; percents half-up to 0.1) has: `currency_effect` (price part `q*(p1-p0)*r1` plus currency part `q*p0*(r1-r0)`; lots without a purchase date or rate are counted apart), `currency_exposure`, `market_exposure` (built-in `INDEX_EXPOSURE` / `FUND_INDEX` tables with an as-of date, then the listing country from the symbol suffix; table and listing-country shares are marked estimates) and `look_through`. Look-through weights are percents of the **whole portfolio**: companies (direct stocks plus top holdings of each fund, matched by symbol, else by normalised name) + `other_in_funds` (fund value outside the top holdings) + funds without data + other assets (cash, bonds, ...) add up to 100. The existing portfolio totals are untouched.
@@ -339,6 +357,8 @@ erDiagram
     advisor_chats ||--o{ advisor_messages : "has"
     advisor_messages ||--o{ advisor_llm_calls : "made of"
     advisor_llm_calls ||--o{ advisor_tool_calls : "requested"
+    advisor_tool_calls ||--o| advisor_charts : "drew"
+    users ||--o{ advisor_charts : "owns"
 
     users {
         int id PK
@@ -449,6 +469,13 @@ erDiagram
         varchar status "ok, error, blocked"
         varchar specialist "nullable, 32"
         varchar parent_call_id "nullable, 64"
+    }
+    advisor_charts {
+        int id PK
+        int user_id FK "CASCADE"
+        int tool_call_id FK "CASCADE, unique"
+        bytea png
+        timestamptz created_at
     }
     fx_daily_rates {
         varchar currency PK "3"

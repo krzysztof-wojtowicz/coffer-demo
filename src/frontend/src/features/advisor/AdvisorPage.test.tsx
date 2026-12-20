@@ -1061,3 +1061,183 @@ describe('legal knowledge (Podstawa prawna)', () => {
     expect(post.body).toMatchObject({ chat_id: null, content: 'Czym różni się IKE od IKZE i OKI?' })
   })
 })
+
+describe('charts from code (Wykres z kodu)', () => {
+  const CODE = "from stocky import chart\nchart.line([1, 2], [3, 4])\nchart.save()"
+  const delegationCall = (extra: Record<string, unknown> = {}) =>
+    savedCall({
+      id: 10,
+      call_id: 'd1',
+      name: 'ask_analyst',
+      label: 'Analityk analizuje dane…',
+      source: 'specialist',
+      args: { task: 'Wykres wydatków' },
+      result: { report: 'Gotowe' },
+      specialist: null,
+      parent_call_id: null,
+      ...extra,
+    })
+  const chartCall = (id: number, chart_id: number | null, extra: Record<string, unknown> = {}) =>
+    savedCall({
+      id,
+      call_id: `p${id}`,
+      name: 'run_python',
+      label: 'Wykres z kodu',
+      source: 'sandbox',
+      args: { code: CODE },
+      result: { text: '', error: null, chart: chart_id !== null },
+      specialist: 'analyst',
+      parent_call_id: 'd1',
+      chart_id,
+      ...extra,
+    })
+  const chartMessage = (calls: unknown[]) =>
+    detail(5, [userMsg(1, 1, 'Wykres'), botMsg(2, 2, 'Oto wykres.', { tool_calls: calls })])
+
+  const toolStatus = (tool: Record<string, unknown>) => ({
+    ...online(),
+    specialists: [
+      {
+        name: 'analyst',
+        label: 'Analityk',
+        status: 'available',
+        reason: null,
+        tools: [{ name: 'spending_by_category', label: 'Liczę wydatki według kategorii' }, tool],
+      },
+    ],
+  })
+
+  it('a saved chat shows the chart under the answer with the caption, the image from the chart endpoint', async () => {
+    setup({ chat: chartMessage([delegationCall(), chartCall(11, 77)]) })
+    renderAt('/doradca/5')
+    const img = (await screen.findByAltText(pl.advisor.chartAlt)) as HTMLImageElement
+    expect(img.getAttribute('src')).toContain('/api/advisor/charts/77')
+    expect(screen.getByText(pl.advisor.chartCaption)).toBeTruthy()
+    expect(screen.getAllByRole('img', { name: pl.advisor.chartAlt })).toHaveLength(1)
+  })
+
+  it('shows every chart of the message, nested ones included', async () => {
+    setup({ chat: chartMessage([delegationCall(), chartCall(11, 77), chartCall(12, 78)]) })
+    renderAt('/doradca/5')
+    await screen.findAllByAltText(pl.advisor.chartAlt)
+    const srcs = screen
+      .getAllByAltText(pl.advisor.chartAlt)
+      .map((i) => i.getAttribute('src') ?? '')
+    expect(srcs).toHaveLength(2)
+    expect(srcs[0]).toContain('/api/advisor/charts/77')
+    expect(srcs[1]).toContain('/api/advisor/charts/78')
+    expect(screen.getAllByText(pl.advisor.chartCaption)).toHaveLength(2)
+  })
+
+  it('a failed program shows no chart', async () => {
+    const failed = chartCall(11, null, {
+      status: 'error',
+      result: { text: '', error: 'NameError: x', chart: false },
+    })
+    setup({ chat: chartMessage([delegationCall(), failed]) })
+    renderAt('/doradca/5')
+    await screen.findByTestId('delegation')
+    expect(screen.queryByAltText(pl.advisor.chartAlt)).toBeNull()
+    expect(screen.queryByText(pl.advisor.chartCaption)).toBeNull()
+  })
+
+  it('the code toggle shows the program and hides it again', async () => {
+    setup({ chat: chartMessage([delegationCall(), chartCall(11, 77)]) })
+    renderAt('/doradca/5')
+    await screen.findByAltText(pl.advisor.chartAlt)
+    const shown = () => screen.queryAllByText(/chart\.save\(\)/).length // the tool row preview may also show it
+    const before = shown()
+    await userEvent.click(screen.getByRole('button', { name: pl.advisor.showCode }))
+    await waitFor(() => expect(shown()).toBeGreaterThan(before))
+    expect(screen.getAllByText(/from stocky import chart/).length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: pl.advisor.hideCode }))
+    await waitFor(() => expect(shown()).toBe(before))
+  })
+
+  it('a message without charts shows no caption and no code toggle', async () => {
+    setup({ chat: detail(5, [userMsg(1, 1, 'x'), botMsg(2, 2, 'ok', { tool_calls: [savedCall()] })]) })
+    renderAt('/doradca/5')
+    await screen.findByText('ok')
+    expect(screen.queryByText(pl.advisor.chartCaption)).toBeNull()
+    expect(screen.queryByRole('button', { name: pl.advisor.showCode })).toBeNull()
+  })
+
+  it('a live answer shows the chart as soon as the tool result carries a chart_id', async () => {
+    setup()
+    const stream = controlled()
+    h.routes['POST /api/advisor/messages'] = () => stream.response()
+    h.routes['GET /api/advisor/chats/7'] = () =>
+      json(
+        detail(7, [
+          userMsg(1, 1, 'Wykres'),
+          botMsg(2, 2, 'Oto wykres.', { tool_calls: [delegationCall(), chartCall(11, 90)] }),
+        ]),
+      )
+    renderAt('/doradca')
+    await userEvent.type(await input(), 'Wykres{Enter}')
+    stream.push([
+      ['chat', { chat_id: 7, title: 'Wykres' }],
+      ['user_message', { id: 1 }],
+      ['tool_call', { call_id: 'd1', name: 'ask_analyst', label: 'Analityk analizuje dane…', source: 'specialist', args: { task: 'Wykres' }, specialist: null, parent_call_id: null }],
+      ['tool_call', { call_id: 'p11', name: 'run_python', label: 'Wykres z kodu', source: 'sandbox', args: { code: CODE }, specialist: 'analyst', parent_call_id: 'd1' }],
+    ])
+    await screen.findByTestId('delegation')
+    expect(screen.queryByAltText(pl.advisor.chartAlt)).toBeNull()
+    stream.push([
+      ['tool_result', { call_id: 'p11', status: 'ok', duration_ms: 900, result: { text: '', error: null, chart: true }, chart_id: 90 }],
+    ])
+    const img = (await screen.findByAltText(pl.advisor.chartAlt)) as HTMLImageElement
+    expect(img.getAttribute('src')).toContain('/api/advisor/charts/90')
+    expect(screen.getByText(pl.advisor.chartCaption)).toBeTruthy()
+    stream.push([
+      ['tool_result', { call_id: 'd1', status: 'ok', duration_ms: 1000, result: { report: 'r' } }],
+      ['text', { delta: 'Oto wykres.' }],
+      ['done', { message_id: 2, status: 'complete', usage: {} }],
+    ])
+    stream.close()
+    expect(await screen.findByText('Oto wykres.')).toBeTruthy()
+    await waitFor(() => expect(screen.getAllByAltText(pl.advisor.chartAlt)).toHaveLength(1))
+  })
+
+  it('Docker not running: the panel shows the tool as niedostępny with "Uruchom Dockera"', async () => {
+    setup({
+      status: toolStatus({ name: 'run_python', label: 'Wykres z kodu', status: 'unavailable', reason: 'Uruchom Dockera' }),
+    })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const analyst = (await screen.findAllByTestId('specialist')).find((s) =>
+      s.textContent?.includes('Analityk'),
+    )!
+    expect(analyst.textContent).toContain('Wykres z kodu')
+    expect(analyst.textContent).toContain('niedostępny')
+    expect(analyst.textContent).toContain('Uruchom Dockera')
+    expect(analyst.textContent).toContain('Liczę wydatki według kategorii')
+  })
+
+  it('Image missing: the panel shows the build hint', async () => {
+    setup({
+      status: toolStatus({
+        name: 'run_python',
+        label: 'Wykres z kodu',
+        status: 'unavailable',
+        reason: 'Zbuduj obraz: `make sandbox-image`',
+      }),
+    })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const analyst = (await screen.findAllByTestId('specialist'))[0]
+    expect(analyst.textContent).toContain('niedostępny')
+    expect(analyst.textContent).toContain('Zbuduj obraz: `make sandbox-image`')
+  })
+
+  it('an available tool and tools without a status show no "niedostępny"', async () => {
+    setup({
+      status: toolStatus({ name: 'run_python', label: 'Wykres z kodu', status: 'available', reason: null }),
+    })
+    renderAt('/doradca')
+    await userEvent.click(await screen.findByRole('button', { name: 'Co potrafi Stocky?' }))
+    const analyst = (await screen.findAllByTestId('specialist'))[0]
+    expect(analyst.textContent).toContain('Wykres z kodu')
+    expect(analyst.textContent).not.toContain('niedostępny')
+  })
+})
